@@ -149,7 +149,11 @@ jobs:
 
             # Each archive contains an executable named irtt-client.
             tar -czf "$artifact" -C "$directory" irtt-client
-            compressed_size[$variant]=$(stat -c %s "$artifact")
+            compressed_size[$variant]=$(xz -c -T1 \
+              --block-size=256KiB \
+              --check=crc32 \
+              --lzma2=preset=9e,dict=256KiB,lc=0,lp=2,pb=2 \
+              "$binary" | wc -c)
 
             echo "::endgroup::"
           }
