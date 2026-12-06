@@ -52,7 +52,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
 fundu = { version = "2.1.1", default-features = false, features = ["custom"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, optional = true }
 hex = { version = "0.4.3", optional = true }
-ctrlc = { version = "3.5.3", features = ["termination"], optional = true }
+ctrlc = { version = "3.5.4", features = ["termination"], optional = true }
 irtt-client = { workspace = true, optional = true }
 irtt-proto = { workspace = true, optional = true }
 irtt-server = { workspace = true, optional = true }
