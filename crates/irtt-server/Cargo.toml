@@ -14,9 +14,9 @@ categories = ["network-programming"]
 irtt-proto.workspace = true
 getrandom = "0.4.4"
 log = "0.4.35"
-socket2 = { version = "0.6.5", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
 
 # Wildcard listeners recover each request's local destination address and send
 # the reply from it. Only these targets have a safe destination-metadata and
@@ -25,7 +25,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["rt", "net",
 nix = { version = "0.32.0", default-features = false, features = ["net", "uio"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread"] }
 
 [package.metadata.docs.rs]
 all-features = true
