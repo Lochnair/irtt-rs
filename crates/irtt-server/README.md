@@ -19,6 +19,14 @@ binary is built on.
   them all or none, runs each in its own task, and fans one shutdown out to
   all of them.
 
+All listeners in a set share a total session cap (default 1,024) and a
+per-source-prefix cap (default 64 per IPv4 address or IPv6 /64). Each
+listener owns its sessions and tokens. A standalone `Server` or
+`ServerCore` has its own budget.
+
+The library emits session lifecycle and admission diagnostics through the
+`log` facade. Initialize a logger in the application to receive them.
+
 Unlike `irtt-client`, Tokio is not optional here — this crate is intentionally
 Tokio-native, with no blocking or alternate-runtime variant.
 

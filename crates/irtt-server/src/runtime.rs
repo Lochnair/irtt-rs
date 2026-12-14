@@ -4,6 +4,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,6 +13,7 @@ use thiserror::Error;
 use tokio::{net::UdpSocket, time::MissedTickBehavior};
 
 use crate::{
+    admission::SessionBudget,
     socket_io::{self, ReceivedDatagram},
     socket_options::{marks_with_ipv4_option, set_reply_traffic_class},
     ServerConfig, ServerCore, ServerError,
@@ -30,7 +32,7 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
 ///
 /// Processing is sequential: one task receives a datagram, lets the core
 /// process it, and sends the optional reply from the same socket. No
-/// per-datagram tasks or locks are involved.
+/// per-datagram tasks are spawned. Ordinary echoes use listener-local state.
 ///
 /// **That sequential ownership is what makes the reply traffic class correct.**
 /// The class is a socket-wide setting, and every reply explicitly applies its
@@ -107,10 +109,19 @@ impl Server {
     /// A wildcard `addr` additionally configures reply source selection, and
     /// fails where that is unavailable; see [`Server::from_socket`].
     pub async fn bind(addr: SocketAddr, config: ServerConfig) -> Result<Self, ServerRuntimeError> {
+        let budget = SessionBudget::new(&config);
+        Self::bind_with_budget(addr, config, budget).await
+    }
+
+    pub(crate) async fn bind_with_budget(
+        addr: SocketAddr,
+        config: ServerConfig,
+        budget: Arc<SessionBudget>,
+    ) -> Result<Self, ServerRuntimeError> {
         let socket = UdpSocket::bind(addr)
             .await
             .map_err(|source| ServerRuntimeError::Bind { addr, source })?;
-        Self::from_socket(socket, config)
+        Self::from_socket_with_budget(socket, config, budget)
     }
 
     /// Wraps an already prepared Tokio UDP socket in a server.
@@ -134,6 +145,14 @@ impl Server {
         Self::with_core(socket, ServerCore::new(config))
     }
 
+    pub(crate) fn from_socket_with_budget(
+        socket: UdpSocket,
+        config: ServerConfig,
+        budget: Arc<SessionBudget>,
+    ) -> Result<Self, ServerRuntimeError> {
+        Self::with_core(socket, ServerCore::with_budget(config, budget))
+    }
+
     /// Test-only seam: builds a listener around an already-constructed core
     /// instead of one this method would build from a [`ServerConfig`].
     ///
@@ -152,7 +171,7 @@ impl Server {
         Self::with_core(socket, core)
     }
 
-    fn with_core(socket: UdpSocket, core: ServerCore) -> Result<Self, ServerRuntimeError> {
+    fn with_core(socket: UdpSocket, mut core: ServerCore) -> Result<Self, ServerRuntimeError> {
         let addr = socket
             .local_addr()
             .map_err(|source| ServerRuntimeError::LocalAddr { source })?;
@@ -172,6 +191,7 @@ impl Server {
         // one is allowed to fail: it buys accuracy, not correctness, and a
         // server that cannot have it is still a correct server.
         let _ = socket_io::try_configure_kernel_rx_timestamp(&socket);
+        core.set_listener_addr(addr);
 
         Ok(Self {
             socket,
@@ -246,6 +266,15 @@ impl Server {
     /// it accepted the bind, and a request it cannot answer correctly must not
     /// move a session's receive, rate or lifetime state either.
     pub async fn run<F>(&mut self, shutdown: F) -> Result<(), ServerRuntimeError>
+    where
+        F: Future<Output = ()>,
+    {
+        let outcome = self.serve(shutdown).await;
+        self.core.log_listener_stopped();
+        outcome
+    }
+
+    async fn serve<F>(&mut self, shutdown: F) -> Result<(), ServerRuntimeError>
     where
         F: Future<Output = ()>,
     {

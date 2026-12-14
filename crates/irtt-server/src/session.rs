@@ -2,7 +2,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use irtt_proto::Params;
 
-use crate::{clock::saturating_ns, config::ServerConfig, fill::FillMode};
+use crate::{admission::SessionPermit, clock::saturating_ns, config::ServerConfig, fill::FillMode};
 
 /// How long past its negotiated maximum test duration a session is served
 /// before the next echo it answers carries the Close flag.
@@ -30,7 +30,7 @@ const MAX_DURATION_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// restructure fields here, and nothing outside the crate needs a session;
 /// publishing internal session state would buy nothing and commit us to a shape
 /// we may yet change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Session {
     peer: SocketAddr,
     params: Params,
@@ -38,6 +38,8 @@ pub(crate) struct Session {
     receive: ReceiveState,
     rate: RateState,
     lifetime: LifetimeState,
+    log_id: u64,
+    _permit: SessionPermit,
 }
 
 impl Session {
@@ -61,6 +63,8 @@ impl Session {
         fill: FillMode,
         config: &ServerConfig,
         now_ns: i64,
+        log_id: u64,
+        permit: SessionPermit,
     ) -> Self {
         Self {
             rate: RateState::new(config, &params, now_ns),
@@ -69,7 +73,13 @@ impl Session {
             params,
             fill,
             receive: ReceiveState::default(),
+            log_id,
+            _permit: permit,
         }
+    }
+
+    pub(crate) fn log_id(&self) -> u64 {
+        self.log_id
     }
 
     /// The exact source endpoint the open request arrived from.

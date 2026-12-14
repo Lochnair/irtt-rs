@@ -46,9 +46,14 @@ fn a_colliding_draw_is_discarded_and_never_overwrites_the_live_session() {
 
 #[test]
 fn exhausting_the_retry_budget_is_an_internal_error_that_creates_nothing() {
+    let draws = std::iter::once(TOKEN_A)
+        .chain((0..TOKEN_ATTEMPTS).map(|_| 0))
+        .chain([TOKEN_B]);
     let mut core = core_with_tokens(
-        ServerConfig::default(),
-        ScriptedTokens::new([TOKEN_A, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ServerConfig::default()
+            .with_max_sessions(2)
+            .with_max_sessions_per_source(2),
+        ScriptedTokens::new(draws),
     );
     let request = open_request(&client_params(), None);
 
@@ -64,6 +69,11 @@ fn exhausting_the_retry_budget_is_an_internal_error_that_creates_nothing() {
     );
 
     assert_eq!(core.session_count(), 1, "no session may be half-created");
+    let packet = core
+        .handle_datagram(peer(), &request)
+        .unwrap()
+        .expect("a failed open leaves both reserved slots available");
+    assert_eq!(expect_normal_open_reply(&packet, None).token, TOKEN_B);
 }
 
 #[test]

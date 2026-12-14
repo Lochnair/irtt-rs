@@ -43,12 +43,13 @@ doc = false
 default = ["client", "server", "tui", "stats"]
 client = ["dep:clap-num", "dep:ctrlc", "dep:hex", "dep:fundu", "dep:tokio", "dep:irtt-client", "irtt-client/ancillary", "irtt-client/tokio", "dep:irtt-proto"]
 stats = ["dep:irtt-stats"]
-server = ["dep:ctrlc", "dep:hex", "dep:irtt-server", "dep:irtt-proto", "dep:tokio"]
+server = ["dep:ctrlc", "dep:env_logger", "dep:hex", "dep:irtt-server", "dep:irtt-proto", "dep:log", "dep:tokio"]
 tui = ["dep:clap-num", "dep:ctrlc", "dep:hex", "dep:fundu", "dep:tokio", "dep:futures-core", "dep:irtt-client", "irtt-client/ancillary", "irtt-client/tokio", "dep:irtt-proto", "stats", "dep:ratatui", "dep:crossterm", "dep:time", "dep:tz-rs"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crossterm = { version = "0.29.0", features = ["event-stream"], optional = true }
+env_logger = { version = "0.11.12", default-features = false, optional = true }
 fundu = { version = "2.1.1", default-features = false, features = ["custom"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, optional = true }
 hex = { version = "0.4.3", optional = true }
@@ -57,6 +58,7 @@ irtt-client = { workspace = true, optional = true }
 irtt-proto = { workspace = true, optional = true }
 irtt-server = { workspace = true, optional = true }
 irtt-stats = { workspace = true, optional = true }
+log = { version = "0.4.35", optional = true }
 ratatui = { version = "0.30.2", optional = true }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }
 tz-rs = { version = "0.7.3", optional = true }

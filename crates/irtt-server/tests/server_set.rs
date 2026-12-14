@@ -3,8 +3,8 @@
 //! Everything here is asserted from the outside, over real sockets, with the
 //! production encoders: what the listeners answer, what they refuse, and what
 //! survives one shared shutdown. The two properties worth the setup are that a
-//! set of listeners is genuinely several independent servers — separate tokens,
-//! separate session bounds — and that a set of *one* behaves exactly as a set of
+//! set of listeners has independent token namespaces and shared admission caps,
+//! and that a set of *one* behaves exactly as a set of
 //! several does, because the server CLI runs every invocation through this path.
 
 use std::{
@@ -136,14 +136,14 @@ async fn a_token_means_nothing_at_another_listener() {
     .await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_session_bound_applies_to_each_listener_separately() {
-    // A cloned configuration is per-listener policy, not a process-wide budget:
-    // a maximum of one session means one session *each*.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_listeners_share_the_total_session_cap() {
     bounded(async {
         let set = ServerSet::bind(
             [loopback(0), loopback(0)],
-            unthrottled().with_max_sessions(1),
+            unthrottled()
+                .with_max_sessions(1)
+                .with_max_sessions_per_source(0),
         )
         .await
         .unwrap();
@@ -152,18 +152,83 @@ async fn the_session_bound_applies_to_each_listener_separately() {
 
         let mut first = Peer::at(addrs[0]).await;
         let mut second = Peer::at(addrs[1]).await;
-        assert!(first.open().await.is_some());
+        let (left, right) = tokio::join!(first.open(), second.open());
+        let (owner, other, session) = match (left, right) {
+            (Some(session), None) => (&mut first, &mut second, session),
+            (None, Some(session)) => (&mut second, &mut first, session),
+            _ => panic!("exactly one of the concurrent opens should succeed"),
+        };
+        owner.close(&session).await;
+        // A no-test response from the owner's listener confirms it has handled
+        // the preceding close on this socket before we open on the other bind.
+        assert_eq!(owner.open_with_no_test(true).await.unwrap().token, 0);
+        assert!(
+            other.open().await.is_some(),
+            "the other listener can reuse the released total capacity"
+        );
+
+        running.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn source_quota_spans_listeners_and_udp_ports() {
+    bounded(async {
+        let config = unthrottled()
+            .with_max_sessions(2)
+            .with_max_sessions_per_source(1);
+        let set = ServerSet::bind([loopback(0), loopback(0)], config)
+            .await
+            .unwrap();
+        let addrs = set.local_addrs().to_vec();
+        let running = spawn(set);
+        let mut first = Peer::at(addrs[0]).await;
+        let mut second = Peer::at(addrs[1]).await;
+        assert_ne!(
+            first.socket.local_addr().unwrap(),
+            second.socket.local_addr().unwrap()
+        );
+
+        let session = first.open().await.unwrap();
+        assert!(
+            second.open().await.is_none(),
+            "the same source cannot use an extra slot from another port or bind"
+        );
+        assert_eq!(second.open_with_no_test(true).await.unwrap().token, 0);
+        first.close(&session).await;
+        assert_eq!(first.open_with_no_test(true).await.unwrap().token, 0);
         assert!(
             second.open().await.is_some(),
-            "the second listener has its own session budget"
+            "close releases the source slot"
         );
 
-        let mut crowd = Peer::at(addrs[0]).await;
-        assert!(
-            crowd.open().await.is_none(),
-            "a full listener refuses a second session silently"
-        );
+        running.stop().await;
+    })
+    .await;
+}
 
+#[tokio::test(flavor = "current_thread")]
+async fn idle_maintenance_releases_capacity_to_another_listener() {
+    bounded(async {
+        let config = unthrottled()
+            .with_max_sessions(1)
+            .with_max_sessions_per_source(1)
+            .with_idle_timeout(Duration::from_millis(500));
+        let set = ServerSet::bind([loopback(0), loopback(0)], config)
+            .await
+            .unwrap();
+        let addrs = set.local_addrs().to_vec();
+        let running = spawn(set);
+        let mut first = Peer::at(addrs[0]).await;
+        let mut second = Peer::at(addrs[1]).await;
+        assert!(first.open().await.is_some());
+
+        timeout(Duration::from_secs(4), async {
+            while second.open().await.is_none() {}
+        })
+        .await
+        .expect("background maintenance on the idle listener should free both slots");
         running.stop().await;
     })
     .await;
@@ -332,10 +397,14 @@ impl Peer {
 
     /// Opens a session, or reports the silence that means it was refused.
     async fn open(&mut self) -> Option<OpenReply> {
+        self.open_with_no_test(false).await
+    }
+
+    async fn open_with_no_test(&mut self, no_test: bool) -> Option<OpenReply> {
         let request = encode_request(
             RequestToEncode::Open {
                 params: &requested_params(),
-                no_test: false,
+                no_test,
             },
             None,
         )

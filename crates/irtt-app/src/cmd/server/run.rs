@@ -45,9 +45,9 @@ async fn serve(
             let family_available = address_family_available(addr);
             match implicit_default_fallback(is_implicit_default, family_available, &binds, addr) {
                 Some(remaining) => {
-                    eprintln!(
-                        "irtt-server: default listener {addr} unavailable ({source}); \
-                         continuing with the remaining default listener"
+                    log::warn!(
+                        target: "irtt_server",
+                        "default listener {addr} unavailable ({source}), continuing with the remaining default listener"
                     );
                     // `remaining`'s lone survivor is bound exactly as it
                     // would be alone: the address family that just failed
@@ -63,7 +63,7 @@ async fn serve(
     // Only once every listener is up. Announcing one address and then failing
     // to bind the next would report a service that never started.
     for addr in set.local_addrs() {
-        eprintln!("irtt-server: listening on {addr}");
+        log::info!(target: "irtt_server", "listening on {addr}");
     }
     set.run(shutdown_signal(shutdown_requested)).await?;
     Ok(())

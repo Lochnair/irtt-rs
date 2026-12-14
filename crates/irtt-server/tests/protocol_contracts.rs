@@ -9,7 +9,7 @@ use irtt_proto::{
     decode_echo_reply, decode_open_reply, encode_request, Clock, EchoReply, OpenReply, Params,
     ReceivedStats, RequestToEncode, StampAt, FLAG_CLOSE,
 };
-use irtt_server::{ServerConfig, ServerCore, TimestampAllowance};
+use irtt_server::{InvalidSourcePrefixLength, ServerConfig, ServerCore, TimestampAllowance};
 
 fn peer() -> SocketAddr {
     "127.0.0.1:40000".parse().unwrap()
@@ -42,6 +42,41 @@ fn echo(server: &mut ServerCore, opened: &OpenReply, sequence: u32) -> Option<Ec
 }
 fn unthrottled() -> ServerConfig {
     ServerConfig::default().with_min_send_interval(Duration::ZERO)
+}
+
+#[test]
+fn source_quota_groups_ipv6_prefixes_and_ipv4_mapped_peers() {
+    let config = unthrottled()
+        .with_max_sessions_per_source(1)
+        .with_source_prefix_lengths(24, 64)
+        .unwrap();
+    let mut server = ServerCore::new(config);
+    let request = open_packet(&Params::with_protocol_defaults(), false, None);
+    for (address, admitted) in [
+        ("[2001:db8:1:2::1]:40000", true),
+        ("[2001:db8:1:2:abcd::1]:40001", false),
+        ("[2001:db8:1:3::1]:40000", true),
+        ("192.0.2.1:40000", true),
+        ("[::ffff:192.0.2.2]:40001", false),
+        ("198.51.100.1:40000", true),
+    ] {
+        let reply = server
+            .handle_datagram(address.parse().unwrap(), &request)
+            .unwrap();
+        assert_eq!(reply.is_some(), admitted, "admission for {address}");
+    }
+}
+
+#[test]
+fn source_prefix_lengths_reject_out_of_range_values() {
+    assert_eq!(
+        ServerConfig::default().with_source_prefix_lengths(33, 64),
+        Err(InvalidSourcePrefixLength::Ipv4(33)),
+    );
+    assert_eq!(
+        ServerConfig::default().with_source_prefix_lengths(32, 129),
+        Err(InvalidSourcePrefixLength::Ipv6(129)),
+    );
 }
 
 #[test]

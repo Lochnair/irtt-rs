@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use thiserror::Error;
+
 /// Default bound on the number of simultaneously live sessions.
 ///
 /// This is `irtt-rs` resource policy, not an interoperability requirement. The
@@ -9,6 +11,20 @@ use std::time::Duration;
 /// explicitly records that as an upstream policy choice which a compatible
 /// server is not expected to reproduce.
 pub const DEFAULT_MAX_SESSIONS: usize = 1024;
+
+/// Default concurrent session cap for each source prefix.
+pub const DEFAULT_MAX_SESSIONS_PER_SOURCE: usize = 64;
+
+/// A source prefix length outside the address family's supported range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InvalidSourcePrefixLength {
+    /// IPv4 accepts prefix lengths from 0 to 32.
+    #[error("IPv4 source prefix length {0} is outside 0..=32")]
+    Ipv4(u8),
+    /// IPv6 accepts prefix lengths from 0 to 128.
+    #[error("IPv6 source prefix length {0} is outside 0..=128")]
+    Ipv6(u8),
+}
 
 /// Default bound on the executable echo datagram size of one session, in bytes.
 ///
@@ -101,7 +117,7 @@ pub enum TimestampAllowance {
 ///
 /// # Example
 ///
-/// Configure a modest per-listener session budget and restrict timestamp
+/// Configure a modest session budget and restrict timestamp
 /// placement while leaving DSCP marking disabled:
 ///
 /// ```
@@ -124,6 +140,9 @@ pub enum TimestampAllowance {
 pub struct ServerConfig {
     hmac_key: Option<Vec<u8>>,
     max_sessions: usize,
+    max_sessions_per_source: usize,
+    source_ipv4_prefix: u8,
+    source_ipv6_prefix: u8,
     max_packet_length: usize,
     min_send_interval: Duration,
     burst_allowance: u32,
@@ -147,7 +166,8 @@ impl ServerConfig {
 
     /// Sets the maximum number of simultaneously live sessions.
     ///
-    /// Once the table holds this many sessions, a session-creating open is
+    /// All listeners in a [`ServerSet`](crate::ServerSet) share this cap.
+    /// Once the server holds this many sessions, a session-creating open is
     /// silently dropped; nothing is evicted. Zero refuses every
     /// session-creating open while still answering no-test opens, which create
     /// no state. There is deliberately no unbounded setting.
@@ -155,6 +175,39 @@ impl ServerConfig {
     pub fn with_max_sessions(mut self, max_sessions: usize) -> Self {
         self.max_sessions = max_sessions;
         self
+    }
+
+    /// Sets the concurrent session cap per source prefix across all listeners.
+    ///
+    /// Zero disables the source cap. The total session cap still applies.
+    #[must_use]
+    pub fn with_max_sessions_per_source(mut self, max_sessions_per_source: usize) -> Self {
+        self.max_sessions_per_source = max_sessions_per_source;
+        self
+    }
+
+    /// Sets the IPv4 and IPv6 prefix lengths used to group source addresses.
+    ///
+    /// IPv4-mapped IPv6 addresses use the IPv4 prefix length, and source ports
+    /// are ignored. The defaults are 32 for IPv4 and 64 for IPv6.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for IPv4 lengths above 32 or IPv6 lengths above 128.
+    pub fn with_source_prefix_lengths(
+        mut self,
+        ipv4: u8,
+        ipv6: u8,
+    ) -> Result<Self, InvalidSourcePrefixLength> {
+        if ipv4 > 32 {
+            return Err(InvalidSourcePrefixLength::Ipv4(ipv4));
+        }
+        if ipv6 > 128 {
+            return Err(InvalidSourcePrefixLength::Ipv6(ipv6));
+        }
+        self.source_ipv4_prefix = ipv4;
+        self.source_ipv6_prefix = ipv6;
+        Ok(self)
     }
 
     /// Sets the maximum echo datagram size a session may negotiate, in bytes.
@@ -342,10 +395,22 @@ impl ServerConfig {
         self.hmac_key.as_deref()
     }
 
-    /// The maximum number of simultaneously live sessions.
+    /// The maximum number of simultaneously live sessions across all listeners.
     #[must_use]
     pub fn max_sessions(&self) -> usize {
         self.max_sessions
+    }
+
+    /// The concurrent session cap per source prefix, or zero if disabled.
+    #[must_use]
+    pub fn max_sessions_per_source(&self) -> usize {
+        self.max_sessions_per_source
+    }
+
+    /// The configured IPv4 and IPv6 source prefix lengths, in that order.
+    #[must_use]
+    pub fn source_prefix_lengths(&self) -> (u8, u8) {
+        (self.source_ipv4_prefix, self.source_ipv6_prefix)
     }
 
     /// The maximum echo datagram size a session may negotiate, in bytes.
@@ -416,6 +481,9 @@ impl Default for ServerConfig {
         Self {
             hmac_key: None,
             max_sessions: DEFAULT_MAX_SESSIONS,
+            max_sessions_per_source: DEFAULT_MAX_SESSIONS_PER_SOURCE,
+            source_ipv4_prefix: 32,
+            source_ipv6_prefix: 64,
             max_packet_length: DEFAULT_MAX_PACKET_LENGTH,
             min_send_interval: DEFAULT_MIN_SEND_INTERVAL,
             burst_allowance: DEFAULT_BURST_ALLOWANCE,

@@ -40,14 +40,31 @@ pub struct ServerArgs {
     )]
     pub hmac: Option<String>,
 
-    /// Maximum simultaneously live sessions per listener.
+    /// Maximum simultaneously live sessions across all binds.
     #[arg(
         long,
         value_name = "COUNT",
         env = "IRTT_SERVER_MAX_SESSIONS",
-        long_help = "Maximum number of simultaneously live sessions per listener. Once a listener's table is full, a session-creating open to it is dropped silently; nothing is evicted. Zero refuses every session-creating open.\n\nThis is a per-listener bound, not a process-wide one: with two --bind options, each listener admits up to this many sessions."
+        long_help = "Maximum number of simultaneously live sessions across all binds (default 1024). Once the shared budget is full, opens that would create a session are silently dropped. Zero refuses every session-creating open. No-test opens remain available."
     )]
     pub max_sessions: Option<usize>,
+
+    /// Maximum live sessions per source prefix across all binds.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        env = "IRTT_SERVER_MAX_SESSIONS_PER_SOURCE",
+        long_help = "Maximum live sessions per source prefix across all binds (default 64). Source UDP ports are ignored. Zero disables the source cap. The total session cap still applies."
+    )]
+    pub max_sessions_per_source: Option<usize>,
+
+    /// IPv4 source prefix length, 0 to 32 (default 32).
+    #[arg(long, value_name = "BITS", env = "IRTT_SERVER_SOURCE_IPV4_PREFIX", value_parser = clap::value_parser!(u8).range(0..=32))]
+    pub source_ipv4_prefix: Option<u8>,
+
+    /// IPv6 source prefix length, 0 to 128 (default 64).
+    #[arg(long, value_name = "BITS", env = "IRTT_SERVER_SOURCE_IPV6_PREFIX", value_parser = clap::value_parser!(u8).range(0..=128))]
+    pub source_ipv6_prefix: Option<u8>,
 
     /// Maximum echo datagram size a session may negotiate, in bytes.
     #[arg(
@@ -134,6 +151,9 @@ impl std::fmt::Debug for ServerArgs {
             .field("hmac", &self.hmac.as_ref().map(|_| "[REDACTED]"))
             .field("bind", &self.bind)
             .field("max_sessions", &self.max_sessions)
+            .field("max_sessions_per_source", &self.max_sessions_per_source)
+            .field("source_ipv4_prefix", &self.source_ipv4_prefix)
+            .field("source_ipv6_prefix", &self.source_ipv6_prefix)
             .field("max_packet_length", &self.max_packet_length)
             .field("min_interval", &self.min_interval)
             .field("burst", &self.burst)
@@ -193,6 +213,16 @@ impl ServerArgs {
         if let Some(value) = self.max_sessions {
             config = config.with_max_sessions(value);
         }
+        if let Some(value) = self.max_sessions_per_source {
+            config = config.with_max_sessions_per_source(value);
+        }
+        let (ipv4, ipv6) = config.source_prefix_lengths();
+        config = config
+            .with_source_prefix_lengths(
+                self.source_ipv4_prefix.unwrap_or(ipv4),
+                self.source_ipv6_prefix.unwrap_or(ipv6),
+            )
+            .map_err(|error| error.to_string())?;
         if let Some(value) = self.max_packet_length {
             config = config.with_max_packet_length(value);
         }

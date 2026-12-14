@@ -81,11 +81,30 @@ arguments.
 
 ### `--max-sessions COUNT`
 
-Set the maximum number of live sessions per listener. This limit applies
-to each listener separately, so the process can have more sessions in total.
-Once a listener's table is full, it silently drops opens that would create
-a session and keeps the existing sessions. Zero refuses every open that
-would create a session.
+Set the maximum number of live sessions across all binds. The default is
+1,024 combined, including when both IPv4 and IPv6 listeners are active.
+When the budget is full, the server silently drops opens that would create
+a session. Zero refuses every session-creating open. No-test opens remain
+available at capacity.
+
+Previously this setting applied to each bind separately. Deployments with
+multiple binds now share one budget. An idle session on another bind can
+hold a slot until its listener's next background sweep, normally within
+one second.
+
+### `--max-sessions-per-source COUNT`
+
+Set the maximum number of live sessions per source prefix across all binds.
+The default is 64. The source UDP port does not affect the quota, and
+IPv4-mapped IPv6 clients count toward the corresponding IPv4 prefix. If
+clients share a NAT address, they share that address's quota. Use zero to
+disable the source cap. The total cap still applies.
+
+### `--source-ipv4-prefix BITS` and `--source-ipv6-prefix BITS`
+
+Control which source addresses share a quota. IPv4 accepts 0 to 32 bits
+and defaults to 32 (one address). IPv6 accepts 0 to 128 bits and defaults
+to 64 (one /64). A prefix length of zero groups the entire address family.
 
 ### `--max-packet-length BYTES`
 
@@ -160,6 +179,9 @@ server uses its built-in default.
 | `IRTT_SERVER_BIND` | `--bind`, one address only |
 | `IRTT_SERVER_HMAC` | `--hmac` |
 | `IRTT_SERVER_MAX_SESSIONS` | `--max-sessions` |
+| `IRTT_SERVER_MAX_SESSIONS_PER_SOURCE` | `--max-sessions-per-source` |
+| `IRTT_SERVER_SOURCE_IPV4_PREFIX` | `--source-ipv4-prefix` |
+| `IRTT_SERVER_SOURCE_IPV6_PREFIX` | `--source-ipv6-prefix` |
 | `IRTT_SERVER_MAX_PACKET_LENGTH` | `--max-packet-length` |
 | `IRTT_SERVER_MIN_INTERVAL` | `--min-interval` |
 | `IRTT_SERVER_BURST` | `--burst` |
@@ -178,13 +200,15 @@ it, and an unset variable leaves it enabled.
 
 ## Output
 
-Once every listener is up, the server prints each bound endpoint. If you
-requested port `0`, this shows which port was assigned:
+Both server entry points log to stderr at INFO by default. Once every
+listener is up, the server logs each bound endpoint and shows the assigned
+port for any bind using port `0`. Session logs include the bound listener,
+remote endpoint, and a listener-local ID. Close reasons are `client_close`,
+`idle_timeout`, and `max_duration`. When a listener stops, it logs how many
+sessions are still in its table.
 
-```
-irtt-server: listening on [::]:2112
-irtt-server: listening on 0.0.0.0:2112
-```
+Set `RUST_LOG=irtt_server=debug` to include opens refused by a session cap,
+or `RUST_LOG=warn` to see warnings and errors only.
 
 `Ctrl-C` stops the server gracefully.
 
@@ -192,9 +216,8 @@ irtt-server: listening on 0.0.0.0:2112
 
 The server manages listeners the same way whether you have one or several,
 including when only one address from the default pair is available or you
-supply a single `--bind`. Each listener uses the same policy options, but
-keeps its own sessions and tokens. The `--max-sessions` limit applies to
-each listener separately.
+supply a single `--bind`. Each listener keeps its own sessions and tokens
+and draws from the same total and per-source session budgets.
 
 If any listener fails while running, the server shuts down the others too.
 So a service configured for both address families won't carry on answering

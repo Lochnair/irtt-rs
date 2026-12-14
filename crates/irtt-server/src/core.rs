@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -11,6 +12,7 @@ use irtt_proto::{
 };
 
 use crate::{
+    admission::{SessionBudget, SessionLimit},
     clock::{saturating_ns, wall_ns_of, ClockSample, SystemClock},
     config::ServerConfig,
     error::ServerError,
@@ -23,11 +25,9 @@ use crate::{
 /// The deterministic protocol and session engine of the server.
 ///
 /// `ServerCore` owns admission, negotiation, the session table and reply
-/// construction. It performs no I/O: a caller hands it a source endpoint and
-/// the bytes of one received datagram, and gets back the bytes to send to that
-/// endpoint, or nothing. Everything it does is a pure function of its state and
-/// that input, except for drawing session tokens and sampling the clock an echo
-/// reply's timestamps come from — the clock is sampled directly and tokens have a private fault-injection seam.
+/// construction. It operates on a source endpoint and the bytes of a received
+/// datagram and returns an optional reply. It uses the system clock and OS
+/// randomness and can share session admission counters with sibling cores.
 ///
 /// The Tokio runtime wraps it directly:
 ///
@@ -85,9 +85,12 @@ use crate::{
 #[derive(Debug)]
 pub struct ServerCore {
     config: ServerConfig,
+    budget: Arc<SessionBudget>,
     sessions: HashMap<u64, Session>,
     tokens: Box<dyn TokenSource>,
     clock: SystemClock,
+    listener: String,
+    last_log_id: u64,
 }
 
 impl ServerCore {
@@ -95,17 +98,40 @@ impl ServerCore {
     /// random source and timestamps from the system clock.
     #[must_use]
     pub fn new(config: ServerConfig) -> Self {
-        Self::with_token_source(config, Box::new(OsTokenSource))
+        let budget = SessionBudget::new(&config);
+        Self::with_budget(config, budget)
     }
 
     // Token fault injection covers random-source failures and allocation bounds.
+    #[cfg(test)]
     pub(crate) fn with_token_source(config: ServerConfig, tokens: Box<dyn TokenSource>) -> Self {
+        let mut core = Self::new(config);
+        core.tokens = tokens;
+        core
+    }
+
+    pub(crate) fn with_budget(config: ServerConfig, budget: Arc<SessionBudget>) -> Self {
         Self {
             config,
+            budget,
             sessions: HashMap::new(),
-            tokens,
+            tokens: Box::new(OsTokenSource),
             clock: SystemClock::new(),
+            listener: "standalone".to_owned(),
+            last_log_id: 0,
         }
+    }
+
+    pub(crate) fn set_listener_addr(&mut self, addr: SocketAddr) {
+        self.listener = addr.to_string();
+    }
+
+    pub(crate) fn log_listener_stopped(&self) {
+        log::info!(
+            "listener stopped listener={} remaining_sessions={}",
+            self.listener,
+            self.session_count(),
+        );
     }
 
     /// This core's configuration.
@@ -297,9 +323,10 @@ impl ServerCore {
     /// passes. Authenticated, structurally valid requests run this sweep before
     /// dispatch, while the runtime's maintenance timer also invokes it for
     /// physical reclamation when no traffic arrives. The table remains bounded,
-    /// and a stale session cannot deny capacity to a live one.
+    /// and an expired session on this listener cannot deny capacity to a live
+    /// one. A sibling listener reclaims its own expired sessions.
     ///
-    /// The sweep is global and runs before the request is dispatched, so a
+    /// The sweep covers this listener and runs before the request is dispatched, so a
     /// request touching one session can release another. That is deliberate:
     /// expiry is a resource decision about the table, not a side effect of what
     /// the current datagram happens to name. It also means a *no-test* open —
@@ -309,8 +336,13 @@ impl ServerCore {
     /// client cannot tell the difference: expiry is never signalled.
     fn release_expired_sessions(&mut self, now_ns: i64) {
         let idle_timeout_ns = saturating_ns(self.config.idle_timeout());
-        self.sessions
-            .retain(|_, session| !session.is_idle_expired(now_ns, idle_timeout_ns));
+        self.sessions.retain(|_, session| {
+            if session.is_idle_expired(now_ns, idle_timeout_ns) {
+                log_session_closed(&self.listener, session, "idle_timeout");
+                return false;
+            }
+            true
+        });
     }
 
     /// Pairs a structurally decoded request with the clock sample an echo
@@ -477,7 +509,7 @@ impl ServerCore {
             // The reply already carries the state this request produced, so
             // there is nothing worth committing into a session about to go. A
             // failure above would have left it live and untouched instead.
-            self.sessions.remove(&request.token);
+            self.remove_session(request.token, "max_duration");
         } else {
             session.commit_rate_state(next_rate);
             session.commit_receive_state(next);
@@ -492,8 +524,8 @@ impl ServerCore {
     /// `now_ns` is the request's lifecycle instant, which becomes the new
     /// session's idle origin: a session starts aging the moment it exists, not
     /// when it first carries an echo, so one whose client never returns is
-    /// still reclaimed. Expired sessions were already swept, so the capacity
-    /// bound below is judged against sessions that are genuinely live.
+    /// still reclaimed. This listener has already swept its expired sessions.
+    /// Sibling listeners reclaim theirs independently.
     fn handle_open(
         &mut self,
         peer: SocketAddr,
@@ -538,12 +570,30 @@ impl ServerCore {
                 .map(|packet| Some(OutboundDatagram::unmarked(packet)));
         }
 
-        if self.sessions.len() >= self.config.max_sessions() {
-            return Ok(None);
-        }
+        let permit = match self.budget.reserve(peer.ip()) {
+            Ok(permit) => permit,
+            Err(SessionLimit::Total { cap }) => {
+                log::debug!(
+                    "session open refused listener={} peer={peer} limit=total cap={cap}",
+                    self.listener,
+                );
+                return Ok(None);
+            }
+            Err(SessionLimit::Source {
+                cap,
+                network,
+                prefix,
+            }) => {
+                log::debug!(
+                    "session open refused listener={} peer={peer} limit=source cap={cap} source_prefix={network}/{prefix}",
+                    self.listener,
+                );
+                return Ok(None);
+            }
+        };
 
-        // Every fallible step runs before the table is touched, so an internal
-        // failure cannot leave a half-created session behind.
+        // The permit rolls back on failure. Only the encoded reply commits a
+        // session to the table.
         let token = self.allocate_token()?;
         let reply = OpenReply {
             flags: FLAG_OPEN | FLAG_REPLY,
@@ -554,9 +604,23 @@ impl ServerCore {
 
         // The reply is encoded before its params move into the session, so
         // nothing is cloned to keep both.
+        self.last_log_id = self.last_log_id.wrapping_add(1);
         self.sessions.insert(
             token,
-            Session::new(peer, reply.params, fill, &self.config, now_ns),
+            Session::new(
+                peer,
+                reply.params,
+                fill,
+                &self.config,
+                now_ns,
+                self.last_log_id,
+                permit,
+            ),
+        );
+        log::info!(
+            "session opened listener={} peer={peer} session_id={}",
+            self.listener,
+            self.last_log_id,
         );
         Ok(Some(OutboundDatagram::unmarked(packet)))
     }
@@ -574,14 +638,19 @@ impl ServerCore {
     /// Nothing is sent either way, which is why this returns no reply to
     /// encode. Protocol version 1 defines no acknowledgement for a client
     /// close, so a delivered close is indistinguishable to the client from a
-    /// lost one, and the freed capacity is immediately reusable because the
-    /// session table is the only record of it.
+    /// lost one. The freed capacity is immediately reusable.
     fn handle_close(&mut self, peer: SocketAddr, token: u64) {
         let owns_session = self
             .session(token)
             .is_some_and(|session| same_endpoint(session.peer(), peer));
         if owns_session {
-            self.sessions.remove(&token);
+            self.remove_session(token, "client_close");
+        }
+    }
+
+    fn remove_session(&mut self, token: u64, reason: &str) {
+        if let Some(session) = self.sessions.remove(&token) {
+            log_session_closed(&self.listener, &session, reason);
         }
     }
 
@@ -607,6 +676,14 @@ impl ServerCore {
             attempts: TOKEN_ATTEMPTS,
         })
     }
+}
+
+fn log_session_closed(listener: &str, session: &Session, reason: &str) {
+    log::info!(
+        "session closed listener={listener} peer={} session_id={} reason={reason}",
+        session.peer(),
+        session.log_id(),
+    );
 }
 
 /// One reply the core prepared, together with the transport policy it must be

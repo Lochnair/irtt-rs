@@ -13,6 +13,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
 };
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -23,24 +24,20 @@ use tokio::{
     task::{Id, JoinError, JoinSet},
 };
 
-use crate::{Server, ServerConfig, ServerRuntimeError};
+use crate::{admission::SessionBudget, Server, ServerConfig, ServerRuntimeError};
 
 /// One or more independent UDP listeners run as a single service.
 ///
 /// Every listener is a complete [`Server`]: its own socket, its own
 /// [`ServerCore`](crate::ServerCore), its own session table and its own tokens.
-/// Nothing is shared between them but the configuration they were built from
-/// and the supervision described below. A token issued by one listener is an
-/// unknown token at any other, which is what makes the listeners genuinely
-/// independent rather than one server wearing several addresses.
+/// A session belongs to the listener that opened it.
 ///
-/// # Configuration is cloned, so bounds are per listener
+/// # Shared admission limits
 ///
-/// The [`ServerConfig`] passed to [`ServerSet::bind`] is cloned into each
-/// listener, so every resource bound in it applies **per listener** and not to
-/// the process. A set of two listeners built from a configuration with
-/// `max_sessions` of 100 admits up to 100 sessions on each, 200 in total. There
-/// is no process-wide session cap.
+/// The total session cap and the cap per source prefix apply across all
+/// listeners in the set. Closing a session makes its capacity available to
+/// any listener. Idle sessions are reclaimed by their own listener, whose
+/// background maintenance runs once per second.
 ///
 /// # A set of one is an ordinary set
 ///
@@ -93,8 +90,8 @@ impl ServerSet {
     ///
     /// Requested order is preserved, and each listener is bound before any is
     /// served: a later failure drops the sockets already opened and starts
-    /// nothing. `config` is cloned into every listener, so its bounds are per
-    /// listener.
+    /// nothing. The listeners use the same configuration and share its
+    /// total and per-source session budgets.
     ///
     /// A port of `0` is resolved per listener — two such requests select two
     /// unrelated ephemeral ports, not one shared one. Ask
@@ -139,10 +136,16 @@ impl ServerSet {
 
         let mut servers = Vec::with_capacity(requested.len());
         let mut local_addrs = Vec::with_capacity(requested.len());
+        let budget = SessionBudget::new(&config);
         for &addr in &requested {
-            let server = bind_listener(addr, config.clone(), needs_ipv6_only(addr, &requested))
-                .await
-                .map_err(|source| ServerSetError::ListenerSetup { addr, source })?;
+            let server = bind_listener(
+                addr,
+                config.clone(),
+                Arc::clone(&budget),
+                needs_ipv6_only(addr, &requested),
+            )
+            .await
+            .map_err(|source| ServerSetError::ListenerSetup { addr, source })?;
             let local_addr = server
                 .local_addr()
                 .map_err(|source| ServerSetError::ListenerSetup { addr, source })?;
@@ -286,21 +289,22 @@ pub fn address_family_available(addr: SocketAddr) -> bool {
 /// Binds one listener, pre-configuring the socket where the bind itself depends
 /// on it.
 ///
-/// The ordinary path is [`Server::bind`] unchanged. Only an IPv6 listener that
+/// The ordinary path uses the same bind as [`Server::bind`]. Only an IPv6 listener that
 /// has to leave an IPv4 sibling's port alone needs its own socket, because
 /// `IPV6_V6ONLY` can only be set before the bind it affects.
 async fn bind_listener(
     addr: SocketAddr,
     config: ServerConfig,
+    budget: Arc<SessionBudget>,
     ipv6_only: bool,
 ) -> Result<Server, ServerRuntimeError> {
     if !ipv6_only {
-        return Server::bind(addr, config).await;
+        return Server::bind_with_budget(addr, config, budget).await;
     }
 
     let socket =
         bind_ipv6_only(addr).map_err(|source| ServerRuntimeError::Bind { addr, source })?;
-    Server::from_socket(socket, config)
+    Server::from_socket_with_budget(socket, config, budget)
 }
 
 /// Creates an IPv6-only UDP socket and binds it.

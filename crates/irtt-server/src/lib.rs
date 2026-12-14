@@ -8,7 +8,7 @@
 //! [`ServerCore`] is the deterministic protocol and session engine: packet
 //! admission, authentication policy, open negotiation, the session table, echo
 //! receive state, rate and lifetime policy, resource decisions and reply
-//! construction. It performs no I/O; the clock its timestamps and deadlines
+//! construction. It performs no socket I/O; the clock its timestamps and deadlines
 //! come from is sampled by the core. Each reply is an [`OutboundDatagram`]:
 //! the packet and the raw traffic class it must be sent with. [`Server`] owns
 //! one Tokio UDP listener and one core, and provides sequential receive, reply,
@@ -25,14 +25,17 @@
 //! case — the server CLI runs every invocation, single-bind included, through
 //! one.
 //!
-//! Listeners in a set share nothing but the configuration they were cloned
-//! from. Each has its own socket, core, session table and tokens, so a token
-//! issued by one is unknown at the others, and every bound in
-//! [`ServerConfig`] — `max_sessions` included — applies **per listener**, not
-//! per process.
+//! Listeners in a set share one total session cap and one cap per source
+//! prefix. Each has its own socket, core, session table and tokens, so a
+//! session belongs to the listener that opened it.
 //!
 //! See `examples/` in the repository for a runnable single-listener and
 //! multi-listener example.
+//!
+//! # Logging
+//!
+//! The crate emits lifecycle and admission diagnostics through the `log`
+//! facade. Applications choose and initialize the logger.
 //!
 //! # Rejection is silence
 //!
@@ -111,6 +114,7 @@
 /// Cargo package version of this compiled library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod admission;
 mod clock;
 mod config;
 mod core;
@@ -128,8 +132,9 @@ mod token;
 mod tests;
 
 pub use config::{
-    ServerConfig, TimestampAllowance, DEFAULT_BURST_ALLOWANCE, DEFAULT_IDLE_TIMEOUT,
-    DEFAULT_MAX_PACKET_LENGTH, DEFAULT_MAX_SESSIONS, DEFAULT_MIN_SEND_INTERVAL,
+    InvalidSourcePrefixLength, ServerConfig, TimestampAllowance, DEFAULT_BURST_ALLOWANCE,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_PACKET_LENGTH, DEFAULT_MAX_SESSIONS,
+    DEFAULT_MAX_SESSIONS_PER_SOURCE, DEFAULT_MIN_SEND_INTERVAL,
 };
 pub use core::{OutboundDatagram, ServerCore};
 pub use error::ServerError;

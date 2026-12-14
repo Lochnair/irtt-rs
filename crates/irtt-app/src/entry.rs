@@ -109,6 +109,10 @@ fn run_server_applet(argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Erro
     with_shutdown_flag(|shutdown_requested| {
         let args =
             crate::version::parse::<crate::cmd::server::ServerArgs>(argv, crate::version::server);
+        let _ = env_logger::Builder::from_env(
+            env_logger::Env::default().default_filter_or("irtt_server=info"),
+        )
+        .try_init();
         crate::cmd::server::run_server(args, shutdown_requested)
     })
 }

@@ -70,16 +70,19 @@ down. Nothing it does is visible on the wire.
   There is no bind-count branch to reintroduce: one orchestration path is what
   keeps startup, shutdown and failure semantics identical for one listener and
   for five, and what keeps the singleton case exercised in normal use.
-- **Nothing is shared between listeners but configuration.** Each gets its own
-  socket, `ServerCore`, session table, tokens, receive/rate/lifetime state,
-  clock origin and traffic-class socket state. Do not add an
-  `Arc<Mutex<ServerCore>>`, a process-global token allocator or session
-  registry, or a shared clock: a token from one listener is an unknown token at
-  the others, and that is the point rather than a limitation.
-- **`ServerConfig` is cloned per listener, so every bound in it is per
-  listener.** `max_sessions` of 100 across two listeners admits 100 each. Say so
-  in the rustdoc, the CLI help and the README; do not add a process-wide session
-  cap here.
+- **Admission counters are shared across the set.** The total and per-source
+  caps count sessions on every listener. Reserve both slots together and hold
+  the reservation with the session so every removal returns capacity. Source
+  quota keys use the configured IP prefixes and canonicalize IPv4-mapped
+  addresses as IPv4. Ordinary echoes use listener-local state.
+- **Session state is listener-local.** Each listener owns its socket,
+  `ServerCore`, session table, tokens, clocks, receive/rate/lifetime state,
+  and traffic-class socket state. Idle expiry runs on the owning listener.
+  Capacity on a quiet sibling becomes available when its background sweep
+  reclaims the session.
+- Emit session lifecycle and capacity diagnostics through the `log` facade
+  using listener-local log IDs. Keep protocol tokens, HMAC keys, and packet
+  contents out of log events. The applet initializes the logger.
 - **Construction is all-or-nothing and completes before anything runs.** Bind
   every listener first, spawn nothing while iterating, and drop what was bound
   if a later one fails. Startup diagnostics belong after the whole set exists,
@@ -553,7 +556,7 @@ Do not rewrite the protocol evidence to match them.
   the next evaluation; it is not "never expire".
 - **Logical expiry is request-exact; physical reclamation also runs on the
   runtime's fixed maintenance cadence.** Every authenticated, structurally valid
-  request runs the global sweep before dispatch, so a request at the deadline
+  request sweeps its own listener before dispatch, so a request at the deadline
   finds the session expired and a stale session cannot deny an open. The Tokio
   runtime invokes that same core sweep once per second so dead sessions do not
   remain resident when there is no further traffic. This cadence is internal
