@@ -22,7 +22,7 @@ sequence numbers start over at zero and feeding two targets into one
 collector would pair up unrelated probes. Reset or replace the collector when a
 target reconnects, since the new session restarts its sequence numbers.
 
-Version 0.6 consumes `irtt-client` 0.7 events. Applications using both crates
+Version 0.7 consumes `irtt-client` 0.8 events. Applications using both crates
 must upgrade them together to avoid incompatible `ClientEvent` types.
 `IpdvPairUpdate` exposes signed nanosecond changes alongside the existing
 absolute `Duration` values; aggregate IPDV statistics remain absolute magnitudes.

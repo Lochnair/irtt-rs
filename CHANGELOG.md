@@ -40,6 +40,16 @@ release. The format is loosely based on
 
 ## irtt-client
 
+### 0.8.1
+
+#### Fixed
+
+- On Windows, a reply longer than the receive buffer no longer fails the receive with a socket error and ends the session. The client treats `WSAEMSGSIZE` as a full, truncated buffer and reports the reply as overlong, which is what already happened on Unix.
+
+#### Compatibility
+
+- No API or wire changes. Dependencies updated, including `nix` 0.32.
+
 ### 0.8.0
 
 #### Added
@@ -149,6 +159,24 @@ release. The format is loosely based on
 
 ## irtt-server
 
+### 0.6.0
+
+#### Added
+
+- A per-source session cap, `ServerConfig::with_max_sessions_per_source` (default `DEFAULT_MAX_SESSIONS_PER_SOURCE`, 64). Zero disables it.
+- `ServerConfig::with_source_prefix_lengths` sets how source addresses are grouped for that cap. The defaults are /32 for IPv4 and /64 for IPv6, source ports are ignored, and IPv4-mapped IPv6 addresses count under their IPv4 prefix. Out-of-range lengths return `InvalidSourcePrefixLength`.
+- Session open, close and admission diagnostics through the `log` facade. Close reasons are `client_close`, `idle_timeout` and `max_duration`. Opens refused by a session cap are logged at debug level. The application chooses and initializes the logger.
+
+#### Changed
+
+- All listeners in a `ServerSet` now share one total session cap and one per-source budget. Before, `max_sessions` applied to each listener separately. Sessions and tokens stay listener-local, and a closed session frees capacity for every listener. A standalone `Server` or `ServerCore` keeps its own budget.
+
+#### Compatibility
+
+- The per-source cap is on by default, so a single address (or a /64) can no longer hold more than 64 sessions. Clients behind one NAT address share that quota. Raise the cap or set it to zero if that does not suit the deployment.
+- A set with several listeners admits at most `max_sessions` sessions in total, where it used to admit that many per listener. An idle session on one listener can hold a slot until that listener's next background sweep, normally within one second.
+- New dependency on `log`. Wire behavior is unchanged.
+
 ### 0.5.4
 
 #### Added
@@ -199,6 +227,16 @@ release. The format is loosely based on
 - Resource bounds are enforced by design (bounded session table, per-listener `max_sessions`, rate limiting, idle/max-duration expiry) rather than mirroring upstream `irtt`'s effectively unbounded session/per-peer behavior; this is a deliberate divergence, not an oversight, and is documented in `crates/irtt-server/AGENTS.md`.
 
 ## irtt-stats
+
+### 0.7.0
+
+#### Changed
+
+- Updated the public `irtt-client` dependency to 0.8. The statistics code itself is unchanged.
+
+#### Compatibility
+
+- Use this release with `irtt-client` 0.8 when passing `ClientEvent` values in. Client 0.7 and 0.8 event types come from different crate versions and cannot be mixed, so stats 0.6 stays paired with client 0.7.
 
 ### 0.6.0
 
@@ -258,6 +296,33 @@ release. The format is loosely based on
 - `StatsConfig::estimated_retained_bytes(probe_count)` gives callers an API to estimate the memory a stats configuration will retain for a given probe count, ahead of actually running a session (used by `irtt-cli`'s multi-target memory-usage warning, see below).
 
 ## irtt-rs
+
+### 0.11.0
+
+#### Added
+
+- Client and TUI `--kernel-rx-timestamp` and `--kernel-tx-timestamp` (`auto`, `on` or `off`, default `auto`) choose the local kernel timestamping policy for each direction. `on` fails before the session opens if kernel timestamping cannot be set up.
+- Server `--max-sessions-per-source` (default 64, zero disables) limits live sessions per source prefix across all binds. `--source-ipv4-prefix` (default 32) and `--source-ipv6-prefix` (default 64) set the prefix lengths. Matching environment variables are `IRTT_SERVER_MAX_SESSIONS_PER_SOURCE`, `IRTT_SERVER_SOURCE_IPV4_PREFIX` and `IRTT_SERVER_SOURCE_IPV6_PREFIX`.
+- The server logs session opens and closes, with the listener, remote endpoint, a listener-local session ID and the close reason. It also logs how many sessions a listener still held when it stopped. `RUST_LOG=irtt_server=debug` adds opens refused by a session cap, and `RUST_LOG=warn` shows only warnings and errors.
+
+#### Changed
+
+- Server `--max-sessions` now limits sessions across all binds, including the default IPv4 and IPv6 pair. It used to apply to each bind separately.
+- Server output goes through a logger on stderr at INFO by default, so the `listening on` lines and the default-listener fallback warning are formatted by the logger.
+- Argument parsing moved from clap to bpaf to shrink the binaries. Existing options keep their names. Help layout and error messages read differently. Invalid arguments still exit with status 2. When an HMAC key may be on the command line, the error omits the details so the key is not echoed.
+- Duration options are parsed by fundu instead of humantime, configured to accept the same syntax, for example `1.5s`, `1m30s` or `1 hour 30 minutes`.
+- The TUI graph's clock labels read the local time zone with tz-rs on Unix (from `TZ` or `/etc/localtime`, falling back to UTC) and use the system offset on other platforms. chrono is no longer used.
+- Builds with only some applet features enabled no longer compile dependencies that just the other applets need.
+
+#### Fixed
+
+- The Windows client no longer ends a session when a reply is larger than the receive buffer (from `irtt-client` 0.8.1).
+
+#### Compatibility
+
+- Server deployments that ran several binds with a per-bind `--max-sessions` budget get a smaller total, and clients behind one NAT address now share a quota of 64 sessions. Adjust `--max-sessions` and `--max-sessions-per-source` as needed.
+- Scripts that read the server's `irtt-server: listening on ...` lines must handle the logger's format instead.
+- Dependencies are now `irtt-client` 0.8.1, `irtt-server` 0.6.0 and `irtt-stats` 0.7.0. MSRV remains Rust 1.88.
 
 ### 0.10.2
 

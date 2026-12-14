@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "irtt-client"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "irtt-proto",
  "irtt-server",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "irtt-rs"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "bpaf",
  "crossterm",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "irtt-server"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "getrandom 0.4.4",
  "irtt-proto",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "irtt-stats"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "irtt-client",
  "measurement-stats",
