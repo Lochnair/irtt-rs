@@ -1,7 +1,5 @@
 use std::{ffi::OsString, path::Path};
 
-use clap::Command;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestedApplet {
     Client,
@@ -78,14 +76,16 @@ pub fn dispatch_from_argv(argv: Vec<OsString>) -> Result<AppletDispatch, String>
 }
 
 pub fn dispatcher_help() -> String {
-    let mut command = Command::new("irtt-rs")
-        .version(env!("CARGO_PKG_VERSION"))
-        .about("IRTT-compatible multi-applet dispatcher")
-        .subcommand(Command::new("client").about(client_applet_about()))
-        .subcommand(Command::new("tui").about(tui_applet_about()))
-        .subcommand(Command::new("server").about(server_applet_about()))
-        .after_help(dispatcher_after_help());
-    command.render_help().to_string()
+    format!(
+        "IRTT-compatible multi-applet dispatcher\n\n\
+         Usage: irtt-rs [COMMAND]\n\n\
+         Commands:\n  client  {}\n  tui     {}\n  server  {}\n\n\
+         Options:\n  -h, --help     Print help\n  -V, --version  Print version\n\n{}\n",
+        client_applet_about(),
+        tui_applet_about(),
+        server_applet_about(),
+        dispatcher_after_help(),
+    )
 }
 
 fn client_applet_about() -> &'static str {

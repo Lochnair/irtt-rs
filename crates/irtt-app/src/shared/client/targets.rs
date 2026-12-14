@@ -4,16 +4,16 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
-use clap::ValueEnum;
+use crate::cli::cli_enum;
 use irtt_client::{
     managed::{ManagedPacing, ManagedTargetConfig, TargetAuth, TargetId},
     AddressFamily, Authentication, HmacKey,
 };
 
-/// One raw positional target captured by Clap.
+/// One raw positional target captured from the command line.
 ///
 /// Parsing happens during run preparation so invalid target syntax never makes
-/// Clap include the original argument (which may carry an HMAC key) in an
+/// the parser include the original argument (which may carry an HMAC key) in an
 /// error diagnostic.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TargetArg {
@@ -34,7 +34,7 @@ impl fmt::Debug for TargetArg {
     }
 }
 
-/// Capture one positional target without exposing it through Clap diagnostics.
+/// Capture one positional target without exposing it through parser diagnostics.
 pub fn parse_target(input: &str) -> Result<TargetArg, String> {
     Ok(TargetArg::new(input))
 }
@@ -73,10 +73,11 @@ impl fmt::Debug for PreparedTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum GroupPacingArg {
-    Staggered,
-    Burst,
+cli_enum! {
+    pub enum GroupPacingArg {
+        Staggered = "staggered",
+        Burst = "burst",
+    }
 }
 
 impl From<GroupPacingArg> for ManagedPacing {

@@ -1,144 +1,188 @@
 use std::time::Duration;
 
 use crate::shared::client::{
+    args::{checked_common_args, duration_or_default, parse_value_list},
     parse_target, parse_test_duration, prepare_managed_run, CommonClientArgs, GroupPacingArg,
     ManagedRunSetup, TargetArg, TargetSelection, TimestampArg,
 };
-use clap::{Parser, ValueEnum};
+use bpaf::{Bpaf, OptionParser, Parser};
+
+use crate::cli::cli_enum;
 
 pub const DEFAULT_CLIENT_DURATION: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, Parser)]
-#[command(
-    name = "irtt-client",
-    version,
-    about = "Minimal IRTT-compatible stream client"
-)]
-pub struct ClientArgs {
-    /// Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode.
-    #[arg(
-        value_name = "TARGET",
-        num_args = 0..,
-        value_parser = parse_target,
-        long_help = "Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode. Keys use literal UTF-8 or lowercase 0x followed by hexadecimal bytes.\n\nExamples:\n  irtt-client host-a:2112 host-b:2112\n  irtt-client eu=host-a:2112 us=host-b:2112\n  irtt-client ams=host-a:2112@hmac=secret public=host-b:2112@hmac=\n\nA target without @hmac= inherits --hmac. @hmac= explicitly disables it for that target."
-    )]
-    pub targets: Vec<TargetArg>,
+#[derive(Bpaf)]
+struct ClientOptions {
+    /// Read one complete desired target set per stdin line in continuous mode. Commas separate targets and backslash escapes commas within a target. [] selects an empty desired set. Records are limited to 64 KiB. EOF stops the client gracefully and may discard a revision that has not yet been acknowledged as applied.
+    targets_stdin: bool,
 
-    /// Read complete desired target sets from standard input in continuous mode.
-    #[arg(
-        long,
-        long_help = "Read one complete desired target set per stdin line in continuous mode. Commas separate targets and backslash escapes commas within a target. [] selects an empty desired set. Records are limited to 64 KiB. EOF stops the client gracefully and may discard a revision that has not yet been acknowledged as applied."
-    )]
-    pub targets_stdin: bool,
-
-    /// Negotiate parameters and exit without sending measurement probes.
-    #[arg(
-        short = 'n',
-        long,
-        conflicts_with = "targets_stdin",
-        long_help = "Negotiate parameters with each target and exit without sending measurement probes. Duration options still set the requested duration, but do not keep this mode running. Reports negotiated parameters using the selected output format, without a measurement summary."
-    )]
-    pub no_test: bool,
+    /// Negotiate parameters with each target and exit without sending measurement probes. Duration options still set the requested duration, but do not keep this mode running. Reports negotiated parameters using the selected output format, without a measurement summary.
+    #[bpaf(short('n'), long)]
+    no_test: bool,
 
     /// Managed group pacing for multi-target mode.
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = GroupPacingArg::Staggered,
-        long_help = "Managed group pacing for multi-target mode.\n\nstaggered spaces active targets across the probe interval. burst sends one probe to every active target back-to-back once per interval."
-    )]
-    pub pacing: GroupPacingArg,
+    ///
+    /// staggered spaces active targets across the probe interval. burst sends one probe to every active target back-to-back once per interval.
+    ///
+    /// Values: staggered, burst (default: staggered).
+    #[bpaf(argument("PACING"), fallback(GroupPacingArg::Staggered))]
+    pacing: GroupPacingArg,
 
-    #[arg(
-        long,
-        short = 'd',
-        default_value = "10s",
-        value_parser = parse_test_duration,
-        help = "Test duration (e.g. 2.5s, 1m30s, 1h); use --continuous for continuous mode (0 is also accepted)",
-        long_help = "Test duration (e.g. 2.5s, 1m30s, 500us, 100ns, 1h); use --continuous for continuous mode (0 is also accepted).\n\nWhen statistics support is compiled in and --no-stats is not selected, finite runs retain exact statistics for final summaries. Continuous mode uses bounded-memory running statistics and prints a final summary when interrupted; --targets-stdin also prints the final retained summary on EOF."
-    )]
-    pub duration: Duration,
+    /// Test duration (e.g. 2.5s, 1m30s, 500us, 100ns, 1h); use --continuous for continuous mode (0 is also accepted).
+    ///
+    /// When statistics support is compiled in and --no-stats is not selected, finite runs retain exact statistics for final summaries. Continuous mode uses bounded-memory running statistics and prints a final summary when interrupted; --targets-stdin also prints the final retained summary on EOF.
+    #[bpaf(short('d'), long, argument::<String>("DURATION"), parse(|s| parse_test_duration(&s)), optional)]
+    duration: Option<Duration>,
 
     /// Run continuously until interrupted (equivalent to --duration 0).
-    #[arg(long, conflicts_with = "duration")]
-    pub continuous: bool,
+    continuous: bool,
 
     /// Disable statistics collection and final summaries; retain measurement event output.
     /// Accepted even when statistics support is not compiled in.
-    #[arg(long)]
-    pub no_stats: bool,
+    no_stats: bool,
 
-    /// Retry failed, closed, or silent sessions (requires continuous mode).
-    #[arg(
-        long,
-        conflicts_with = "no_test",
-        long_help = "Retry failed initial opens and closed, failed, or silent sessions independently per target. Requires --continuous or --duration 0. Unsuccessful connections use exponential backoff (defaults: 250ms initial, 10s maximum), configurable with --reconnect-initial-delay and --reconnect-max-delay. Use --reconnect-timeout to configure silence detection and --no-stats when only measurement events are needed."
-    )]
-    pub reconnect: bool,
+    /// Retry failed initial opens and closed, failed, or silent sessions independently per target. Requires --continuous or --duration 0. Unsuccessful connections use exponential backoff (defaults: 250ms initial, 10s maximum), configurable with --reconnect-initial-delay and --reconnect-max-delay. Use --reconnect-timeout to configure silence detection and --no-stats when only measurement events are needed.
+    reconnect: bool,
 
     /// Reconnect after this long without valid replies while sending probes.
-    #[arg(long, default_value = "10s", value_parser = crate::shared::client::parse_duration, requires = "reconnect")]
-    pub reconnect_timeout: Duration,
+    ///
+    /// Default: 10s. Requires --reconnect.
+    #[bpaf(long, argument::<String>("DURATION"), parse(|s| crate::shared::client::parse_duration(&s)), optional)]
+    reconnect_timeout: Option<Duration>,
 
     /// Initial retry delay, restored after a valid reply.
-    #[arg(long, default_value = "250ms", value_parser = crate::shared::client::parse_duration, requires = "reconnect")]
-    pub reconnect_initial_delay: Duration,
+    ///
+    /// Default: 250ms. Requires --reconnect.
+    #[bpaf(long, argument::<String>("DURATION"), parse(|s| crate::shared::client::parse_duration(&s)), optional)]
+    reconnect_initial_delay: Option<Duration>,
 
     /// Maximum retry delay (must be at least twice the initial delay).
-    #[arg(long, default_value = "10s", value_parser = crate::shared::client::parse_duration, requires = "reconnect")]
-    pub reconnect_max_delay: Duration,
+    ///
+    /// Default: 10s. Requires --reconnect.
+    #[bpaf(long, argument::<String>("DURATION"), parse(|s| crate::shared::client::parse_duration(&s)), optional)]
+    reconnect_max_delay: Option<Duration>,
 
-    #[command(flatten)]
-    pub common: CommonClientArgs,
+    #[bpaf(external(checked_common_args))]
+    common: CommonClientArgs,
 
     /// Event row output format.
-    #[arg(
-        long,
-        value_enum,
-        short = 'f',
-        default_value_t = OutputFormat::Table,
-        long_help = "Event row output format.\n\nTable is the default interactive format. CSV, TSV, and JSON Lines default to all columns for structured export."
-    )]
-    pub format: OutputFormat,
+    ///
+    /// Table is the default interactive format. CSV, TSV, and JSON Lines default to all columns for structured export.
+    ///
+    /// Values: table, csv, tsv, jsonl (default: table).
+    #[bpaf(short('f'), long, argument("FORMAT"), fallback(OutputFormat::Table))]
+    format: OutputFormat,
 
-    /// Filter output by event type.
-    #[arg(
-        long,
-        value_name = "EVENTS",
-        value_delimiter = ',',
-        value_enum,
-        long_help = "Filter output by event type. Accepts comma-separated names or repeated options. If omitted, the normal output behavior is unchanged."
-    )]
-    pub events: Vec<EventKind>,
+    /// Filter output by event type. Accepts comma-separated names or repeated options. If omitted, the normal output behavior is unchanged.
+    ///
+    /// Values: session_started, no_test_completed, session_closed, echo_sent, echo_reply, loss, duplicate, late, warning.
+    #[bpaf(argument::<String>("EVENTS"), many, parse(parse_events))]
+    events: Vec<EventKind>,
 
     /// Comma-separated event row columns, or default/all.
-    #[arg(
-        short = 'c',
-        long,
-        value_name = "COLUMNS",
-        long_help = "Comma-separated event row columns, or default/all.\n\nThe default table columns are compact and hide echo_sent rows unless explicitly selected with --events. Custom table columns include all event rows. Run --list-columns to see valid names."
-    )]
-    pub columns: Option<String>,
+    ///
+    /// The default table columns are compact and hide echo_sent rows unless explicitly selected with --events. Custom table columns include all event rows. Run --list-columns to see valid names.
+    #[bpaf(short('c'), long, argument("COLUMNS"))]
+    columns: Option<String>,
 
     /// List available event row columns and aliases, then exit.
-    #[arg(
-        long,
-        long_help = "List available event row columns and aliases, then exit.\n\nA server argument is not required when listing columns."
-    )]
-    pub list_columns: bool,
+    ///
+    /// A server argument is not required when listing columns.
+    list_columns: bool,
 
     /// Header policy for table, CSV, and TSV output.
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = HeaderMode::Auto,
-        long_help = "Header policy for table, CSV, and TSV output.\n\nJSON Lines never prints a header."
-    )]
-    pub header: HeaderMode,
+    ///
+    /// JSON Lines never prints a header.
+    ///
+    /// Values: auto, always, never (default: auto).
+    #[bpaf(argument("HEADER"), fallback(HeaderMode::Auto))]
+    header: HeaderMode,
 
     /// Include extra fields in table output and final summaries.
-    #[arg(short = 'v', long)]
+    #[bpaf(short('v'), long)]
+    verbose: bool,
+
+    /// Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode. Keys use literal UTF-8 or lowercase 0x followed by hexadecimal bytes.
+    ///
+    /// Examples:
+    ///   irtt-client host-a:2112 host-b:2112
+    ///   irtt-client eu=host-a:2112 us=host-b:2112
+    ///   irtt-client ams=host-a:2112@hmac=secret public=host-b:2112@hmac=
+    ///
+    /// A target without @hmac= inherits --hmac. @hmac= explicitly disables it for that target.
+    #[bpaf(positional::<String>("TARGET"), parse(|s| parse_target(&s)), many)]
+    targets: Vec<TargetArg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClientArgs {
+    pub targets: Vec<TargetArg>,
+    pub targets_stdin: bool,
+    pub no_test: bool,
+    pub pacing: GroupPacingArg,
+    pub duration: Duration,
+    pub continuous: bool,
+    pub no_stats: bool,
+    pub reconnect: bool,
+    pub reconnect_timeout: Duration,
+    pub reconnect_initial_delay: Duration,
+    pub reconnect_max_delay: Duration,
+    pub common: CommonClientArgs,
+    pub format: OutputFormat,
+    pub events: Vec<EventKind>,
+    pub columns: Option<String>,
+    pub list_columns: bool,
+    pub header: HeaderMode,
     pub verbose: bool,
+}
+
+pub(crate) fn options() -> OptionParser<ClientArgs> {
+    client_options()
+        .parse(ClientOptions::into_args)
+        .to_options()
+        .descr("Minimal IRTT-compatible stream client")
+        .usage("Usage: irtt-client [OPTIONS] [TARGET]...")
+}
+
+impl ClientOptions {
+    fn into_args(self) -> Result<ClientArgs, &'static str> {
+        if self.no_test && (self.targets_stdin || self.reconnect) {
+            return Err("--no-test cannot be used with --targets-stdin or --reconnect");
+        }
+        if !self.reconnect
+            && (self.reconnect_timeout.is_some()
+                || self.reconnect_initial_delay.is_some()
+                || self.reconnect_max_delay.is_some())
+        {
+            return Err("reconnect tuning options require --reconnect");
+        }
+        Ok(ClientArgs {
+            targets: self.targets,
+            targets_stdin: self.targets_stdin,
+            no_test: self.no_test,
+            pacing: self.pacing,
+            duration: duration_or_default(self.duration, self.continuous, DEFAULT_CLIENT_DURATION)?,
+            continuous: self.continuous,
+            no_stats: self.no_stats,
+            reconnect: self.reconnect,
+            reconnect_timeout: self.reconnect_timeout.unwrap_or(Duration::from_secs(10)),
+            reconnect_initial_delay: self
+                .reconnect_initial_delay
+                .unwrap_or(Duration::from_millis(250)),
+            reconnect_max_delay: self.reconnect_max_delay.unwrap_or(Duration::from_secs(10)),
+            common: self.common,
+            format: self.format,
+            events: self.events,
+            columns: self.columns,
+            list_columns: self.list_columns,
+            header: self.header,
+            verbose: self.verbose,
+        })
+    }
+}
+
+fn parse_events(values: Vec<String>) -> Result<Vec<EventKind>, &'static str> {
+    parse_value_list(values, str::parse)
 }
 
 impl ClientArgs {
@@ -199,39 +243,37 @@ impl std::ops::Deref for ClientArgs {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub enum EventKind {
-    SessionStarted,
-    NoTestCompleted,
-    SessionClosed,
-    EchoSent,
-    EchoReply,
-    Loss,
-    Duplicate,
-    Late,
-    Warning,
+cli_enum! {
+    pub enum EventKind {
+        SessionStarted = "session_started",
+        NoTestCompleted = "no_test_completed",
+        SessionClosed = "session_closed",
+        EchoSent = "echo_sent",
+        EchoReply = "echo_reply",
+        Loss = "loss",
+        Duplicate = "duplicate",
+        Late = "late",
+        Warning = "warning",
+    }
 }
 
 impl EventKind {
     pub(super) fn name(self) -> String {
-        self.to_possible_value()
-            .expect("all event kinds have a CLI value")
-            .get_name()
-            .to_owned()
+        self.to_string()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
-    /// Readable terminal table output.
-    Table,
-    /// Comma-separated event rows.
-    Csv,
-    /// Tab-separated event rows.
-    Tsv,
-    /// One JSON object per event row.
-    Jsonl,
+cli_enum! {
+    pub enum OutputFormat {
+        /// Readable terminal table output.
+        Table = "table",
+        /// Comma-separated event rows.
+        Csv = "csv",
+        /// Tab-separated event rows.
+        Tsv = "tsv",
+        /// One JSON object per event row.
+        Jsonl = "jsonl",
+    }
 }
 
 impl OutputFormat {
@@ -240,12 +282,13 @@ impl OutputFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum HeaderMode {
-    /// Print headers for table, CSV, and TSV output.
-    Auto,
-    /// Always print headers where the format supports them.
-    Always,
-    /// Never print headers.
-    Never,
+cli_enum! {
+    pub enum HeaderMode {
+        /// Print headers for table, CSV, and TSV output.
+        Auto = "auto",
+        /// Always print headers where the format supports them.
+        Always = "always",
+        /// Never print headers.
+        Never = "never",
+    }
 }

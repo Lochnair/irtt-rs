@@ -1,147 +1,128 @@
 use std::{
+    env::{self, VarError},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    str::FromStr,
     time::Duration,
 };
 
-use clap::{Parser, ValueEnum};
+use bpaf::{Bpaf, OptionParser};
+
+use crate::cli::cli_enum;
 use irtt_server::{ServerConfig, TimestampAllowance};
 
 /// The ordinary IRTT port, used to build the zero-argument default binds.
 const DEFAULT_PORT: u16 = 2112;
 
+const AFTER_HELP: &str = "With no --bind, the server listens on the wildcard IRTT port for both address families ([::]:2112 and 0.0.0.0:2112) where the platform supports wildcard reply-source selection.\nRepeat --bind to serve multiple addresses in one process; any explicit --bind replaces the default pair entirely. All listeners use the same policy but keep independent session namespaces.";
+
 // Every policy option is optional. An omitted option leaves the corresponding
-// `ServerConfig` default in place rather than restating it here, so library and
-// CLI defaults cannot drift apart.
-#[derive(Clone, Parser)]
-#[command(
-    name = "irtt-server",
-    version,
-    about = "Minimal IRTT-compatible UDP server",
-    after_help = "With no --bind, the server listens on the wildcard IRTT port for both address families ([::]:2112 and 0.0.0.0:2112) where the platform supports wildcard reply-source selection.\nRepeat --bind to serve multiple addresses in one process; any explicit --bind replaces the default pair entirely. All listeners use the same policy but keep independent session namespaces."
-)]
+// `ServerConfig` default in place, so library and CLI defaults cannot drift apart.
+/// Minimal IRTT-compatible UDP server.
+#[derive(Clone, Bpaf)]
+#[bpaf(options, private)]
 pub struct ServerArgs {
-    /// Local UDP address to bind, as ADDR:PORT. Repeatable.
-    #[arg(
-        long,
-        value_name = "ADDR",
-        env = "IRTT_SERVER_BIND",
-        long_help = "Local UDP address to bind, as ADDR:PORT, for example 127.0.0.1:2112 or [::1]:2112. Host names are not resolved.\n\nRepeat the option to serve several addresses from one process, in the order given. Every listener applies the same policy options, but each keeps its own sessions and tokens, so a session belongs to the address it was opened on. Binding is all or nothing: if any address cannot be bound, none are served.\n\nWith no --bind at all, the server binds the wildcard IRTT port on both address families, [::]:2112 then 0.0.0.0:2112, on platforms with wildcard reply-source support; elsewhere it fails and asks for an explicit address instead of guessing one. Any explicit --bind replaces that default pair rather than adding to it.\n\nA wildcard bind such as 0.0.0.0:2112 answers each request from the address it was sent to, using per-packet destination metadata. That is supported on Linux, macOS and FreeBSD; on other systems a wildcard bind is refused and an explicit interface address is required.\n\nA port of 0 selects an unused port per listener, so two such binds get two different ports.\n\nIRTT_SERVER_BIND sets the same thing for deployments that configure by environment (systemd, Docker, ...), and takes exactly one address, the same as one --bind. Leave it unset on ordinary hosts: the wildcard default above is already what you want there. A --bind on the command line overrides it entirely."
-    )]
+    /// Local UDP address to bind, as ADDR:PORT, for example 127.0.0.1:2112 or [::1]:2112. Host names are not resolved.
+    ///
+    /// Repeat the option to serve several addresses from one process, in the order given. Every listener applies the same policy options, but each keeps its own sessions and tokens, so a session belongs to the address it was opened on. Binding is all or nothing: if any address cannot be bound, none are served.
+    ///
+    /// With no --bind at all, the server binds the wildcard IRTT port on both address families, [::]:2112 then 0.0.0.0:2112, on platforms with wildcard reply-source support; elsewhere it fails and asks for an explicit address instead of guessing one. Any explicit --bind replaces that default pair rather than adding to it.
+    ///
+    /// A wildcard bind such as 0.0.0.0:2112 answers each request from the address it was sent to, using per-packet destination metadata. That is supported on Linux, macOS and FreeBSD; on other systems a wildcard bind is refused and an explicit interface address is required.
+    ///
+    /// A port of 0 selects an unused port per listener, so two such binds get two different ports.
+    ///
+    /// IRTT_SERVER_BIND sets the same thing for deployments that configure by environment (systemd, Docker, ...), and takes exactly one address, the same as one --bind. Leave it unset on ordinary hosts: the wildcard default above is already what you want there. A --bind on the command line overrides it entirely.
+    #[bpaf(argument("ADDR"))]
     pub bind: Vec<SocketAddr>,
 
-    // Decode during configuration preparation so Clap cannot echo rejected keys.
-    /// HMAC key; every request must then carry a valid MAC.
-    #[arg(
-        long,
-        value_name = "KEY",
-        env = "IRTT_SERVER_HMAC",
-        hide_env_values = true,
-        long_help = "HMAC key: literal UTF-8 or lowercase 0x followed by hexadecimal bytes (digits may use either case). Empty keys and invalid hex are rejected.\n\nAuthentication is global: with a key configured, every request must carry a valid MAC and every reply is authenticated. Without one, authenticated requests are dropped. The key is visible in the process arguments, or in the environment as IRTT_SERVER_HMAC."
-    )]
+    // Decode during configuration preparation so parse errors cannot quote rejected keys.
+    /// HMAC key: literal UTF-8 or lowercase 0x followed by hexadecimal bytes (digits may use either case). Empty keys and invalid hex are rejected.
+    ///
+    /// Authentication is global: with a key configured, every request must carry a valid MAC and every reply is authenticated. Without one, authenticated requests are dropped. The key is visible in the process arguments, or in the environment as IRTT_SERVER_HMAC.
+    #[bpaf(argument("KEY"))]
     pub hmac: Option<String>,
 
-    /// Maximum simultaneously live sessions across all binds.
-    #[arg(
-        long,
-        value_name = "COUNT",
-        env = "IRTT_SERVER_MAX_SESSIONS",
-        long_help = "Maximum number of simultaneously live sessions across all binds (default 1024). Once the shared budget is full, opens that would create a session are silently dropped. Zero refuses every session-creating open. No-test opens remain available."
-    )]
+    /// Maximum number of simultaneously live sessions across all binds (default 1024). Once the shared budget is full, opens that would create a session are silently dropped. Zero refuses every session-creating open. No-test opens remain available.
+    #[bpaf(env("IRTT_SERVER_MAX_SESSIONS"), argument("COUNT"))]
     pub max_sessions: Option<usize>,
 
-    /// Maximum live sessions per source prefix across all binds.
-    #[arg(
-        long,
-        value_name = "COUNT",
-        env = "IRTT_SERVER_MAX_SESSIONS_PER_SOURCE",
-        long_help = "Maximum live sessions per source prefix across all binds (default 64). Source UDP ports are ignored. Zero disables the source cap. The total session cap still applies."
-    )]
+    /// Maximum live sessions per source prefix across all binds (default 64). Source UDP ports are ignored. Zero disables the source cap. The total session cap still applies.
+    #[bpaf(env("IRTT_SERVER_MAX_SESSIONS_PER_SOURCE"), argument("COUNT"))]
     pub max_sessions_per_source: Option<usize>,
 
     /// IPv4 source prefix length, 0 to 32 (default 32).
-    #[arg(long, value_name = "BITS", env = "IRTT_SERVER_SOURCE_IPV4_PREFIX", value_parser = clap::value_parser!(u8).range(0..=32))]
+    #[bpaf(
+        long,
+        env("IRTT_SERVER_SOURCE_IPV4_PREFIX"),
+        argument::<PrefixLength<32>>("BITS"),
+        map(|value| value.0),
+        optional
+    )]
     pub source_ipv4_prefix: Option<u8>,
 
     /// IPv6 source prefix length, 0 to 128 (default 64).
-    #[arg(long, value_name = "BITS", env = "IRTT_SERVER_SOURCE_IPV6_PREFIX", value_parser = clap::value_parser!(u8).range(0..=128))]
+    #[bpaf(
+        long,
+        env("IRTT_SERVER_SOURCE_IPV6_PREFIX"),
+        argument::<PrefixLength<128>>("BITS"),
+        map(|value| value.0),
+        optional
+    )]
     pub source_ipv6_prefix: Option<u8>,
 
-    /// Maximum echo datagram size a session may negotiate, in bytes.
-    #[arg(
-        long,
-        value_name = "BYTES",
-        env = "IRTT_SERVER_MAX_PACKET_LENGTH",
-        long_help = "Maximum echo datagram size a session may negotiate, in bytes. A longer requested length is reduced during negotiation, an open whose mandatory field block would not fit is refused, and inbound echo requests are admitted against the same limit. This is a resource bound, not an MTU."
-    )]
+    /// Maximum echo datagram size a session may negotiate, in bytes. A longer requested length is reduced during negotiation, an open whose mandatory field block would not fit is refused, and inbound echo requests are admitted against the same limit. This is a resource bound, not an MTU.
+    #[bpaf(env("IRTT_SERVER_MAX_PACKET_LENGTH"), argument("BYTES"))]
     pub max_packet_length: Option<usize>,
 
-    /// Floor on the negotiated send interval.
-    #[arg(
+    /// Floor on the send interval a session may negotiate. The negotiated interval is still capped at a quarter of the idle timeout afterwards, so a value above that cap is not what actually gets negotiated.
+    ///
+    /// A session's reply allowance refills at the shorter of this floor and the interval it actually negotiated. Ordinarily that is this floor itself; it is the shorter, negotiated value only where the idle-timeout cap above pulled the negotiated interval below it. Use 0 for no time-based throttling.
+    #[bpaf(
         long,
-        value_name = "DURATION",
-        value_parser = parse_duration_allow_zero,
-        env = "IRTT_SERVER_MIN_INTERVAL",
-        long_help = "Floor on the send interval a session may negotiate. The negotiated interval is still capped at a quarter of the idle timeout afterwards, so a value above that cap is not what actually gets negotiated.\n\nA session's reply allowance refills at the shorter of this floor and the interval it actually negotiated. Ordinarily that is this floor itself; it is the shorter, negotiated value only where the idle-timeout cap above pulled the negotiated interval below it. Use 0 for no time-based throttling."
+        env("IRTT_SERVER_MIN_INTERVAL"),
+        argument::<ServerDuration<true>>("DURATION"),
+        map(|value| value.0),
+        optional
     )]
     pub min_interval: Option<Duration>,
 
-    /// Echo replies a session may burst before its allowance refills.
-    #[arg(
-        long,
-        value_name = "COUNT",
-        env = "IRTT_SERVER_BURST",
-        long_help = "Echo replies one session may have answered before its allowance has to refill. Use 0 for no allowance at all, which rate-limits every echo request whatever the interval is."
-    )]
+    /// Echo replies one session may have answered before its allowance has to refill. Use 0 for no allowance at all, which rate-limits every echo request whatever the interval is.
+    #[bpaf(env("IRTT_SERVER_BURST"), argument("COUNT"))]
     pub burst: Option<u32>,
 
-    /// Release a session after this long without an echo request.
-    #[arg(
+    /// Release a session after this long without a served or rate-limited echo request. The deadline runs from the open, and release is silent. Use 0 to expire a session at the next evaluation; it is not a way to disable expiry.
+    #[bpaf(
         long,
-        value_name = "DURATION",
-        value_parser = parse_duration_allow_zero,
-        env = "IRTT_SERVER_IDLE_TIMEOUT",
-        long_help = "Release a session after this long without a served or rate-limited echo request. The deadline runs from the open, and release is silent. Use 0 to expire a session at the next evaluation; it is not a way to disable expiry."
+        env("IRTT_SERVER_IDLE_TIMEOUT"),
+        argument::<ServerDuration<true>>("DURATION"),
+        map(|value| value.0),
+        optional
     )]
     pub idle_timeout: Option<Duration>,
 
-    /// Maximum test duration a session may negotiate.
-    #[arg(
+    /// Maximum test duration a session may negotiate. A longer request is reduced to it, and a continuous request is answered with it. Omit this flag for no maximum; a maximum of zero cannot be expressed, because a negotiated duration of zero means continuous.
+    #[bpaf(
         long,
-        value_name = "DURATION",
-        value_parser = parse_positive_duration,
-        env = "IRTT_SERVER_MAX_DURATION",
-        long_help = "Maximum test duration a session may negotiate. A longer request is reduced to it, and a continuous request is answered with it. Omit this flag for no maximum; a maximum of zero cannot be expressed, because a negotiated duration of zero means continuous."
+        env("IRTT_SERVER_MAX_DURATION"),
+        argument::<ServerDuration<false>>("DURATION"),
+        map(|value| value.0),
+        optional
     )]
     pub max_duration: Option<Duration>,
 
     /// How many timestamps this server will provide.
-    #[arg(
-        long,
-        value_name = "MODE",
-        value_enum,
-        env = "IRTT_SERVER_TIMESTAMP_ALLOWANCE",
-        long_help = "How many timestamps this server will provide.\n\ndual: honor a request for send, receive, both or midpoint timestamps.\nsingle: provide at most one timestamp instant; a request for both is negotiated to midpoint.\nnone: provide no timestamps at all.\n\nThe requested clock source is never changed, only which instants are reported, so a single instant is still reported once per requested clock. Omit this flag to honor every requested placement."
-    )]
+    ///
+    /// dual: honor a request for send, receive, both or midpoint timestamps.
+    /// single: provide at most one timestamp instant; a request for both is negotiated to midpoint.
+    /// none: provide no timestamps at all.
+    ///
+    /// The requested clock source is never changed, only which instants are reported, so a single instant is still reported once per requested clock. Omit this flag to honor every requested placement.
+    #[bpaf(env("IRTT_SERVER_TIMESTAMP_ALLOWANCE"), argument("MODE"))]
     pub timestamp_allowance: Option<TimestampAllowanceArg>,
 
-    /// Refuse to provide requested DSCP marking.
-    //
-    // `FalseyValueParser` rather than clap's default `bool` parser for a flag,
-    // which is what makes IRTT_SERVER_NO_DSCP usable from the environment at
-    // all. A flag's default parser accepts only the literals `true` and
-    // `false`, so the ordinary container/orchestrator spelling
-    // `IRTT_SERVER_NO_DSCP=1` did not enable the flag — it failed argument
-    // parsing and the server refused to start. Falsey semantics are clap's own
-    // documented recipe for a boolean environment flag: `0`, `false`, `no`,
-    // `n`, `off` and empty are off, anything else is on, and an absent
-    // variable is off as before. The command-line flag is unaffected: it still
-    // takes no value and still means "on".
-    #[arg(
-        long,
-        env = "IRTT_SERVER_NO_DSCP",
-        value_parser = clap::builder::FalseyValueParser::new(),
-        long_help = "Refuse to provide requested traffic-class marking. Any requested DSCP is negotiated to zero, so the client is told its echo replies will be unmarked, and they are sent unmarked. The session is not refused.\n\nIRTT_SERVER_NO_DSCP sets the same thing from the environment: 0, false, no, n, off and an empty value leave marking enabled, and any other value disables it."
-    )]
+    /// Refuse to provide requested traffic-class marking. Any requested DSCP is negotiated to zero, so the client is told its echo replies will be unmarked, and they are sent unmarked. The session is not refused.
+    ///
+    /// IRTT_SERVER_NO_DSCP sets the same thing from the environment: 0, false, f, no, n, off and an empty value leave marking enabled, and any other value disables it.
     pub no_dscp: bool,
 }
 
@@ -165,18 +146,15 @@ impl std::fmt::Debug for ServerArgs {
     }
 }
 
-/// The command-line spelling of [`TimestampAllowance`].
-///
-/// A CLI-local enum rather than a `clap` derive on the library type: `irtt-server`
-/// is a reusable crate and has no business depending on an argument parser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum TimestampAllowanceArg {
-    /// Honor every requested timestamp placement.
-    Dual,
-    /// Provide at most one timestamp instant; both becomes midpoint.
-    Single,
-    /// Provide no timestamps.
-    None,
+cli_enum! {
+    pub enum TimestampAllowanceArg {
+        /// Honor every requested timestamp placement.
+        Dual = "dual",
+        /// Provide at most one timestamp instant; both becomes midpoint.
+        Single = "single",
+        /// Provide no timestamps.
+        None = "none",
+    }
 }
 
 impl From<TimestampAllowanceArg> for TimestampAllowance {
@@ -189,7 +167,39 @@ impl From<TimestampAllowanceArg> for TimestampAllowance {
     }
 }
 
+pub(crate) fn options() -> OptionParser<ServerArgs> {
+    server_args()
+        .usage("Usage: irtt-server [OPTIONS]")
+        .footer(AFTER_HELP)
+}
+
 impl ServerArgs {
+    pub(crate) fn apply_env(&mut self) -> Result<(), String> {
+        // bpaf tries an env fallback again after consuming repeatable CLI binds.
+        // Any explicit bind list replaces the environment value entirely.
+        if self.bind.is_empty() {
+            self.bind
+                .extend(env_value("IRTT_SERVER_BIND", str::parse::<SocketAddr>)?);
+        }
+
+        // bpaf can echo non-UTF-8 environment values in a parse error.
+        if self.hmac.is_none() {
+            self.hmac = env_value("IRTT_SERVER_HMAC", str::parse)?;
+        }
+
+        // bpaf's environment-backed switch tests presence, including for "0".
+        if !self.no_dscp {
+            self.no_dscp = env_value("IRTT_SERVER_NO_DSCP", |value| {
+                Ok::<_, std::convert::Infallible>(!matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "" | "0" | "false" | "f" | "no" | "n" | "off"
+                ))
+            })?
+            .unwrap_or(false);
+        }
+        Ok(())
+    }
+
     /// The addresses this invocation binds: the requested `--bind` list, or
     /// the wildcard IRTT port on both address families if none was given.
     #[must_use]
@@ -250,27 +260,52 @@ impl ServerArgs {
     }
 }
 
-/// Parses a duration whose zero is meaningful server policy.
-fn parse_duration_allow_zero(input: &str) -> Result<Duration, String> {
-    if input == "0" {
-        return Ok(Duration::ZERO);
+fn env_value<T, E: std::fmt::Display>(
+    name: &str,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<Option<T>, String> {
+    match env::var(name) {
+        Ok(value) => parse(&value)
+            .map(Some)
+            .map_err(|error| format!("invalid {name}: {error}")),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(format!("{name} must be valid UTF-8")),
     }
-    parse_duration_units(input)
 }
 
-/// Parses a duration that must be positive, where absence means "no limit".
-fn parse_positive_duration(input: &str) -> Result<Duration, String> {
-    let value = if input == "0" {
-        Duration::ZERO
-    } else {
-        parse_duration_units(input)?
-    };
-    if value.is_zero() {
-        return Err(
-            "duration must be greater than zero; omit the option for no maximum".to_owned(),
-        );
+// Typed argument parsers let bpaf report the source of an invalid value.
+struct PrefixLength<const MAX: u8>(u8);
+
+impl<const MAX: u8> FromStr for PrefixLength<MAX> {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let bits = value.parse::<u8>().map_err(|error| error.to_string())?;
+        if bits > MAX {
+            return Err(format!("expected a prefix length from 0 to {MAX}"));
+        }
+        Ok(Self(bits))
     }
-    Ok(value)
+}
+
+struct ServerDuration<const ALLOW_ZERO: bool>(Duration);
+
+impl<const ALLOW_ZERO: bool> FromStr for ServerDuration<ALLOW_ZERO> {
+    type Err = String;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let duration = if input == "0" {
+            Duration::ZERO
+        } else {
+            parse_duration_units(input)?
+        };
+        if !ALLOW_ZERO && duration.is_zero() {
+            return Err(
+                "duration must be greater than zero; omit the option for no maximum".to_owned(),
+            );
+        }
+        Ok(Self(duration))
+    }
 }
 
 fn parse_duration_units(input: &str) -> Result<Duration, String> {

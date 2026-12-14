@@ -91,8 +91,12 @@ fn with_shutdown_flag(
 fn run_client_applet(argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = crate::signal::install_async_signal_handler()
         .map_err(|err| format!("failed to install signal handler: {err}"))?;
-    let args =
-        crate::version::parse::<crate::cmd::client::ClientArgs>(argv, crate::version::client);
+    let args = crate::cli::parse(
+        crate::cmd::client::args::options(),
+        &argv,
+        "irtt-client",
+        crate::version::client,
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -107,8 +111,15 @@ fn run_client_applet(_argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Err
 #[cfg(feature = "server")]
 fn run_server_applet(argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     with_shutdown_flag(|shutdown_requested| {
-        let args =
-            crate::version::parse::<crate::cmd::server::ServerArgs>(argv, crate::version::server);
+        let mut args = crate::cli::parse(
+            crate::cmd::server::args::options(),
+            &argv,
+            "irtt-server",
+            crate::version::server,
+        );
+        if let Err(error) = args.apply_env() {
+            crate::cli::exit_with_error(error);
+        }
         let _ = env_logger::Builder::from_env(
             env_logger::Env::default().default_filter_or("irtt_server=info"),
         )
@@ -126,7 +137,12 @@ fn run_server_applet(_argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Err
 fn run_tui_applet(argv: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = crate::signal::install_async_signal_handler()
         .map_err(|err| format!("failed to install signal handler: {err}"))?;
-    let args = crate::version::parse::<crate::cmd::tui::TuiArgs>(argv, crate::version::client);
+    let args = crate::cli::parse(
+        crate::cmd::tui::args::options(),
+        &argv,
+        "irtt-tui",
+        crate::version::client,
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
