@@ -1,56 +1,74 @@
 use std::time::Duration;
 
-use clap::Parser;
+use bpaf::{Bpaf, OptionParser, Parser};
 
 use crate::shared::client::{
+    args::{checked_common_args, duration_or_default},
     parse_target, parse_test_duration, prepare_managed_run, CommonClientArgs, GroupPacingArg,
     ManagedRunSetup, TargetArg, TargetSelection,
 };
 
 pub const DEFAULT_TUI_DURATION: Duration = Duration::ZERO;
 
-#[derive(Debug, Clone, Parser)]
-#[command(
-    name = "irtt-tui",
-    version,
-    about = "Minimal IRTT-compatible TUI client"
-)]
-pub struct TuiArgs {
-    /// Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode.
-    #[arg(
-        value_name = "TARGET",
-        num_args = 1..,
-        required = true,
-        value_parser = parse_target,
-        long_help = "Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode. Keys use literal UTF-8 or lowercase 0x followed by hexadecimal bytes.\n\nExplicit labels are used in the legend and status table. A target without @hmac= inherits --hmac; @hmac= disables it for that target.\n\nExamples:\n  irtt-tui host.example\n  irtt-tui eu=host.example\n  irtt-tui eu=host-a.example@hmac=secret us=host-b.example"
-    )]
-    pub targets: Vec<TargetArg>,
-
+#[derive(Bpaf)]
+struct TuiOptions {
     /// Managed group pacing for multi-target mode.
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = GroupPacingArg::Staggered,
-        long_help = "Managed group pacing for multi-target mode.\n\nstaggered spaces active targets across the probe interval. burst sends one probe to every active target back-to-back once per interval."
-    )]
-    pub pacing: GroupPacingArg,
+    ///
+    /// staggered spaces active targets across the probe interval. burst sends one probe to every active target back-to-back once per interval.
+    ///
+    /// Values: staggered, burst (default: staggered).
+    #[bpaf(argument("PACING"), fallback(GroupPacingArg::Staggered))]
+    pacing: GroupPacingArg,
 
-    #[arg(
-        long,
-        short = 'd',
-        default_value = "0",
-        value_parser = parse_test_duration,
-        help = "Test duration (e.g. 2.5s, 1m30s, 1h); use --continuous for continuous mode (0 is also accepted)",
-        long_help = "Test duration (e.g. 2.5s, 1m30s, 500us, 100ns, 1h); use --continuous for continuous mode (0 is also accepted). The TUI defaults to continuous mode."
-    )]
-    pub duration: Duration,
+    /// Test duration (e.g. 2.5s, 1m30s, 500us, 100ns, 1h); use --continuous for continuous mode (0 is also accepted). The TUI defaults to continuous mode.
+    #[bpaf(short('d'), long, argument::<String>("DURATION"), parse(|s| parse_test_duration(&s)), optional)]
+    duration: Option<Duration>,
 
     /// Run continuously until interrupted (equivalent to --duration 0).
-    #[arg(long, conflicts_with = "duration")]
-    pub continuous: bool,
+    continuous: bool,
 
-    #[command(flatten)]
+    #[bpaf(external(checked_common_args))]
+    common: CommonClientArgs,
+
+    /// Server address/host, optionally prefixed with LABEL= and suffixed with @hmac=KEY. Repeat for multi-target mode. Keys use literal UTF-8 or lowercase 0x followed by hexadecimal bytes.
+    ///
+    /// Explicit labels are used in the legend and status table. A target without @hmac= inherits --hmac; @hmac= disables it for that target.
+    ///
+    /// Examples:
+    ///   irtt-tui host.example
+    ///   irtt-tui eu=host.example
+    ///   irtt-tui eu=host-a.example@hmac=secret us=host-b.example
+    #[bpaf(positional::<String>("TARGET"), parse(|s| parse_target(&s)), some("at least one target is required"))]
+    targets: Vec<TargetArg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TuiArgs {
+    pub targets: Vec<TargetArg>,
+    pub pacing: GroupPacingArg,
+    pub duration: Duration,
+    pub continuous: bool,
     pub common: CommonClientArgs,
+}
+
+pub(crate) fn options() -> OptionParser<TuiArgs> {
+    tui_options()
+        .parse(TuiOptions::into_args)
+        .to_options()
+        .descr("Minimal IRTT-compatible TUI client")
+        .usage("Usage: irtt-tui [OPTIONS] <TARGET>...")
+}
+
+impl TuiOptions {
+    fn into_args(self) -> Result<TuiArgs, &'static str> {
+        Ok(TuiArgs {
+            targets: self.targets,
+            pacing: self.pacing,
+            duration: duration_or_default(self.duration, self.continuous, DEFAULT_TUI_DURATION)?,
+            continuous: self.continuous,
+            common: self.common,
+        })
+    }
 }
 
 impl TuiArgs {

@@ -7,4 +7,6 @@ pub mod entry;
 pub mod shared;
 pub mod signal;
 
+#[cfg(any(feature = "client", feature = "tui", feature = "server"))]
+mod cli;
 mod version;

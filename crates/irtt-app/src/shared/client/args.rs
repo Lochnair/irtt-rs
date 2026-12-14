@@ -1,125 +1,167 @@
 use std::{fmt, net::IpAddr, net::SocketAddr, time::Duration};
 
-use clap::ValueEnum;
+use bpaf::{long, Bpaf, Parser};
+
+use crate::cli::cli_enum;
 use irtt_client::{
     TimestampMode, MAX_DSCP_CODEPOINT, MAX_SERVER_FILL_BYTES, MAX_TTL, MAX_UDP_PAYLOAD_LENGTH,
 };
 use irtt_proto::{Clock, ReceivedStats, StampAt};
 
-#[derive(Clone, clap::Args)]
+#[derive(Clone, Bpaf)]
+#[bpaf(private)]
 pub struct CommonClientArgs {
     /// Use IPv4 only.
-    #[arg(short = '4', long, conflicts_with_all = ["ipv6", "dual_stack"])]
+    #[bpaf(short('4'), long)]
     pub ipv4: bool,
 
     /// Use IPv6 only.
-    #[arg(short = '6', long, conflicts_with_all = ["ipv4", "dual_stack"])]
+    #[bpaf(short('6'), long)]
     pub ipv6: bool,
 
-    /// Probe available IPv4 and IPv6 paths separately for each hostname.
-    #[arg(long, conflicts_with_all = ["ipv4", "ipv6"], long_help = "Probe available IPv4 and IPv6 paths separately for each hostname. Labels gain /v4 or /v6; IP literals remain single targets. Families are discovered when a target is added; reconnects resolve the original hostname again within the chosen family.")]
+    /// Probe available IPv4 and IPv6 paths separately for each hostname. Labels gain /v4 or /v6; IP literals remain single targets. Families are discovered when a target is added; reconnects resolve the original hostname again within the chosen family.
     pub dual_stack: bool,
 
     /// Positive probe interval (e.g. 2.5s, 1m30s, 500us, 100ns, 1h).
-    #[arg(short = 'i', long, default_value = "1s", value_parser = parse_duration)]
+    ///
+    /// Default: 1s.
+    #[bpaf(short('i'), long, argument::<String>("DURATION"), parse(|s| parse_duration(&s)), fallback(Duration::from_secs(1)))]
     pub interval: Duration,
 
-    /// Comma-separated session-opening timeouts, one per attempt (each >= 200ms).
-    #[arg(long, value_name = "DURATIONS", value_delimiter = ',', value_parser = parse_duration, long_help = "Comma-separated session-opening receive timeouts, one per attempt (each at least 200ms), e.g. 1s,2s,4s,8s. Omit to use the library default retry schedule.")]
+    #[bpaf(external(timeouts))]
     pub timeouts: Vec<Duration>,
 
     /// UDP payload length.
-    #[arg(short = 'l', long, default_value_t = 0, value_parser = parse_length)]
+    ///
+    /// Default: 0.
+    #[bpaf(short('l'), long, argument::<String>("BYTES"), parse(|s| parse_length(&s)), fallback(0))]
     pub length: u32,
 
-    // Decode during configuration preparation so Clap cannot echo rejected keys.
+    // Decode during configuration preparation so parse errors cannot quote rejected keys.
     /// HMAC key: literal UTF-8 or lowercase 0x followed by hexadecimal bytes.
-    #[arg(long)]
     pub hmac: Option<String>,
 
     /// Clock mode to request.
-    #[arg(long, value_enum, default_value_t = ClockArg::Both)]
+    ///
+    /// Values: wall, monotonic, both (default: both).
+    #[bpaf(argument("CLOCK"), fallback(ClockArg::Both))]
     pub clock: ClockArg,
 
     /// Timestamp mode to request.
-    #[arg(
-        long = "tstamp",
-        visible_alias = "timestamps",
-        value_enum,
-        value_name = "MODE",
-        default_value_t = TimestampArg::Both
+    ///
+    /// Alias: --timestamps. Values: none, send, receive, both, midpoint (default: both).
+    #[bpaf(
+        long("tstamp"),
+        long("timestamps"),
+        argument("MODE"),
+        fallback(TimestampArg::Both)
     )]
     pub tstamp: TimestampArg,
 
     /// Local kernel RX timestamping policy.
-    #[arg(long, value_enum, default_value = "auto")]
+    ///
+    /// Values: auto, on, off (default: auto).
+    #[bpaf(argument("MODE"), fallback(KernelTimestampArg::Auto))]
     pub kernel_rx_timestamp: KernelTimestampArg,
 
     /// Local kernel TX timestamping policy.
-    #[arg(long, value_enum, default_value = "auto")]
+    ///
+    /// Values: auto, on, off (default: auto).
+    #[bpaf(argument("MODE"), fallback(KernelTimestampArg::Auto))]
     pub kernel_tx_timestamp: KernelTimestampArg,
 
-    /// Received-stats mode to request.
-    #[arg(
-        long = "stats",
-        value_enum,
-        default_value_t = ReceivedStatsArg::Both,
-        help = "Server received-stats negotiation mode"
-    )]
+    /// Server received-stats negotiation mode
+    ///
+    /// Values: none, count, window, both (default: both).
+    #[bpaf(argument("STATS"), fallback(ReceivedStatsArg::Both))]
     pub stats: ReceivedStatsArg,
 
     /// Server payload fill string to request, up to 32 bytes.
-    #[arg(
-        long = "sfill",
-        visible_alias = "server-fill",
-        value_name = "STRING",
-        value_parser = parse_server_fill
-    )]
+    ///
+    /// Alias: --server-fill.
+    #[bpaf(long("sfill"), long("server-fill"), argument::<String>("STRING"), parse(|s| parse_server_fill(&s)), optional)]
     pub server_fill: Option<String>,
 
     /// DSCP codepoint to request; this is not a raw TOS or Traffic Class byte.
-    #[arg(long, default_value_t = 0, value_name = "0..=63", value_parser = parse_dscp)]
+    ///
+    /// Default: 0.
+    #[bpaf(long, argument::<String>("0..=63"), parse(|s| parse_dscp(&s)), fallback(0))]
     pub dscp: u8,
 
     /// Local outgoing IPv4 TTL or IPv6 unicast hop limit; not negotiated.
-    #[arg(long, value_name = "1..=255", value_parser = parse_ttl)]
+    #[bpaf(long, argument::<String>("1..=255"), parse(|s| parse_ttl(&s)), optional)]
     pub ttl: Option<u32>,
 
-    #[arg(
-        long = "bind-addr",
-        value_name = "IP[:PORT]",
-        value_parser = parse_bind_addr,
-        long_help = "Local IP address and optional UDP port to bind. \
-                     If no port is specified, the operating system selects \
-                     an ephemeral port. IPv6 addresses with an explicit \
-                     port must use [ADDR]:PORT syntax."
-    )]
+    /// Local IP address and optional UDP port to bind. If no port is specified, the operating
+    /// system selects an ephemeral port. IPv6 addresses with an explicit port must use [ADDR]:PORT syntax.
+    #[bpaf(long, argument::<String>("IP[:PORT]"), parse(|s| parse_bind_addr(&s)), optional)]
     pub bind_addr: Option<SocketAddr>,
 
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-    #[arg(
-        long = "bind-device",
-        value_name = "DEVICE",
-        help = "Bind the socket to a network device"
-    )]
+    /// Bind the socket to a network device
+    #[bpaf(long("bind-device"), argument("DEVICE"))]
     pub bind_to_device: Option<String>,
 
     #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
-    #[arg(
-        long,
-        value_name = "MARK",
-        value_parser = clap_num::maybe_hex::<u32>,
-        help = "Set the outgoing socket firewall mark"
-    )]
+    /// Set the outgoing socket firewall mark
+    #[bpaf(long, argument::<String>("MARK"), parse(|s| parse_mark(&s)), optional)]
     pub mark: Option<u32>,
 
     #[cfg(target_os = "freebsd")]
-    #[arg(long, value_name = "FIB", help = "Set the socket routing table (FIB)")]
+    /// Set the socket routing table (FIB)
+    #[bpaf(argument("FIB"))]
     pub fib: Option<u32>,
 
     /// Accept safe server restrictions during negotiation.
-    #[arg(long)]
     pub loose: bool,
+}
+
+pub(crate) fn checked_common_args() -> impl Parser<CommonClientArgs> {
+    common_client_args().guard(
+        |args| u8::from(args.ipv4) + u8::from(args.ipv6) + u8::from(args.dual_stack) <= 1,
+        "--ipv4, --ipv6 and --dual-stack are mutually exclusive",
+    )
+}
+
+fn timeouts() -> impl Parser<Vec<Duration>> {
+    long("timeouts")
+        .help("Comma-separated session-opening receive timeouts, one per attempt (each at least 200ms), e.g. 1s,2s,4s,8s. Omit to use the library default retry schedule.")
+        .argument::<String>("DURATIONS")
+        .many()
+        .parse(|values| parse_value_list(values, parse_duration))
+}
+
+pub(crate) fn parse_value_list<T, E>(
+    values: Vec<String>,
+    parse: impl Fn(&str) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
+    values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(parse)
+        .collect()
+}
+
+pub(crate) fn duration_or_default(
+    duration: Option<Duration>,
+    continuous: bool,
+    default: Duration,
+) -> Result<Duration, &'static str> {
+    if duration.is_some() && continuous {
+        return Err("--continuous cannot be used with --duration");
+    }
+    Ok(duration.unwrap_or(default))
+}
+
+#[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
+fn parse_mark(input: &str) -> Result<u32, std::num::ParseIntError> {
+    match input
+        .strip_prefix("0x")
+        .or_else(|| input.strip_prefix("0X"))
+    {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => input.parse(),
+    }
 }
 
 impl fmt::Debug for CommonClientArgs {
@@ -152,14 +194,15 @@ impl fmt::Debug for CommonClientArgs {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum KernelTimestampArg {
-    /// Try kernel timestamping and fall back to userspace on initialization failure.
-    Auto,
-    /// Require initialization. Individual packets may still use userspace timestamps.
-    On,
-    /// Use userspace timestamps.
-    Off,
+cli_enum! {
+    pub enum KernelTimestampArg {
+        /// Try kernel timestamping and fall back to userspace on initialization failure.
+        Auto = "auto",
+        /// Require initialization. Individual packets may still use userspace timestamps.
+        On = "on",
+        /// Use userspace timestamps.
+        Off = "off",
+    }
 }
 
 impl From<KernelTimestampArg> for TimestampMode {
@@ -172,11 +215,12 @@ impl From<KernelTimestampArg> for TimestampMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ClockArg {
-    Wall,
-    Monotonic,
-    Both,
+cli_enum! {
+    pub enum ClockArg {
+        Wall = "wall",
+        Monotonic = "monotonic",
+        Both = "both",
+    }
 }
 
 impl From<ClockArg> for Clock {
@@ -189,13 +233,14 @@ impl From<ClockArg> for Clock {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum TimestampArg {
-    None,
-    Send,
-    Receive,
-    Both,
-    Midpoint,
+cli_enum! {
+    pub enum TimestampArg {
+        None = "none",
+        Send = "send",
+        Receive = "receive",
+        Both = "both",
+        Midpoint = "midpoint",
+    }
 }
 
 impl From<TimestampArg> for StampAt {
@@ -210,12 +255,13 @@ impl From<TimestampArg> for StampAt {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ReceivedStatsArg {
-    None,
-    Count,
-    Window,
-    Both,
+cli_enum! {
+    pub enum ReceivedStatsArg {
+        None = "none",
+        Count = "count",
+        Window = "window",
+        Both = "both",
+    }
 }
 
 impl From<ReceivedStatsArg> for ReceivedStats {
