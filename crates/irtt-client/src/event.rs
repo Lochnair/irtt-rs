@@ -327,12 +327,66 @@ pub struct ServerTiming {
     pub midpoint_wall_ns: Option<i64>,
     /// Server monotonic midpoint timestamp, in nanoseconds.
     pub midpoint_mono_ns: Option<i64>,
-    /// Server processing time computed from monotonic receive/send timestamps.
+    /// Server processing time computed from the monotonic receive/send
+    /// timestamps, or from the wall-clock pair when no monotonic pair was
+    /// reported.
     ///
-    /// `None` means the required monotonic timestamps were unavailable or
-    /// unusable. `Some(Duration::ZERO)` means the computed processing interval
-    /// was available and zero.
+    /// `None` means neither pair was available and usable.
+    /// `Some(Duration::ZERO)` means the computed processing interval was
+    /// available and zero.
+    ///
+    /// The monotonic interval starts when the server process read the request,
+    /// so it excludes [`receive_wait`](Self::receive_wait).
     pub processing: Option<Duration>,
+}
+
+impl ServerTiming {
+    /// Time the request waited on the server between its reported wall-clock
+    /// arrival and the server process reading it.
+    ///
+    /// This is the wall-clock receive-to-send interval minus the monotonic one.
+    /// It isolates the wait because `irtt-server` on Linux reports the kernel's
+    /// arrival time as its wall-clock receive timestamp, while its monotonic
+    /// one is always sampled by the process. Repeatedly high values indicate a
+    /// server short of CPU time rather than network delay.
+    ///
+    /// `None` means the reply did not carry receive and send timestamps in both
+    /// clock domains. A value near zero does not prove that there was no wait:
+    /// a server that samples both receive timestamps itself always reports
+    /// about zero, as `irtt-server` does when it has no plausible kernel
+    /// timestamp.
+    ///
+    /// A server wall-clock step, or the process being descheduled between
+    /// sampling its two clocks, can distort a single value in either direction.
+    /// Judge a server over many replies, and do not use this to correct an
+    /// individual RTT.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use irtt_client::{ServerTiming, SignedDuration};
+    /// use std::time::Duration;
+    ///
+    /// // The kernel received the request 90 ms before the process read it.
+    /// let timing = ServerTiming {
+    ///     receive_wall_ns: Some(1_000_000_000),
+    ///     send_wall_ns: Some(1_090_005_000),
+    ///     receive_mono_ns: Some(500_000_000),
+    ///     send_mono_ns: Some(500_005_000),
+    ///     midpoint_wall_ns: None,
+    ///     midpoint_mono_ns: None,
+    ///     processing: Some(Duration::from_micros(5)),
+    /// };
+    /// assert_eq!(
+    ///     timing.receive_wait(),
+    ///     Some(SignedDuration::from_nanos(90_000_000))
+    /// );
+    /// ```
+    pub fn receive_wait(&self) -> Option<SignedDuration> {
+        let wall = i128::from(self.send_wall_ns?) - i128::from(self.receive_wall_ns?);
+        let mono = i128::from(self.send_mono_ns?) - i128::from(self.receive_mono_ns?);
+        Some(SignedDuration::from_nanos(wall - mono))
+    }
 }
 
 /// Directional one-way delay samples computed from wall-clock timestamps.

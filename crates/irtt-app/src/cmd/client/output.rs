@@ -584,6 +584,7 @@ columns! {
     ServerSendMonoNs("server_send_mono_ns", [], 19, right, "server send monotonic timestamp in nanoseconds");
     ServerMidpointWallNs("server_midpoint_wall_ns", [], 23, right, "server midpoint wall timestamp in nanoseconds");
     ServerMidpointMonoNs("server_midpoint_mono_ns", [], 23, right, "server midpoint monotonic timestamp in nanoseconds");
+    ServerReceiveWaitUs("server_receive_wait_us", [], 22, right, "server wait between packet arrival and processing in signed microseconds");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -932,6 +933,11 @@ fn cell_for(row: &OutputRow, column: Column, context: RenderContext<'_>) -> Opti
         Column::ServerSendMonoNs => server_timing_i64(row, |timing| timing.send_mono_ns),
         Column::ServerMidpointWallNs => server_timing_i64(row, |timing| timing.midpoint_wall_ns),
         Column::ServerMidpointMonoNs => server_timing_i64(row, |timing| timing.midpoint_mono_ns),
+        Column::ServerReceiveWaitUs => row
+            .reply()
+            .and_then(|reply| reply.server_timing)
+            .and_then(|timing| timing.receive_wait())
+            .map(|wait| CellValue::Integer(wait.as_micros())),
     }
 }
 

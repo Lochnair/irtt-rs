@@ -367,6 +367,10 @@ fn assert_timing_fields(
         sample.processing.is_some(),
         (recv_mono && send_mono) || (recv_wall && send_wall)
     );
+    assert_eq!(
+        sample.receive_wait().is_some(),
+        recv_wall && send_wall && recv_mono && send_mono
+    );
 }
 
 fn assert_processing_subtracted(reply: ReplyView<'_>) {

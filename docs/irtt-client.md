@@ -383,7 +383,16 @@ Useful measurement columns:
   estimates. Can be negative because of clock skew between client and
   server.
 - `ipdv_us`: inter-packet delay variation.
-- `server_processing_us`: time spent processing the packet at the server.
+- `server_processing_us`: time spent processing the packet at the server,
+  starting when the server process reads it. It leaves out any earlier wait,
+  unless the server reports wall-clock timestamps only.
+- `server_receive_wait_us`: how long the packet waited at the server before
+  the process read it. Repeated high values mean the server is short of CPU
+  time. This wait is included in `effective_rtt_us` but mostly not in `sd_us`
+  or `rd_us`. It needs receive and send timestamps from both server clocks, and
+  a server that reports kernel arrival times, such as `irtt-server` on Linux;
+  with other servers it stays near zero. A server clock step can distort single
+  values, including making them negative.
 - `kernel_rx_ns`: kernel receive timestamp, in Unix nanoseconds, when
   captured (see below).
 
@@ -422,8 +431,9 @@ according to its own mode. TX correlation also stops before an ID is reused.
 
 If a per-packet kernel timestamp is missing or implausible, timing falls back
 to userspace. This leaves `raw_rtt_us` unchanged. The
-`adjusted_rtt_us`/`effective_rtt_us` values can still shift slightly, since
-server processing time uses the same server receive endpoint.
+`adjusted_rtt_us`/`effective_rtt_us` values are unaffected too, unless the
+server reports wall-clock timestamps only, since server processing time
+otherwise uses its monotonic clock.
 
 ## Measurements and memory
 
