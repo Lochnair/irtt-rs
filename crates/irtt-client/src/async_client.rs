@@ -282,7 +282,7 @@ impl AsyncClient {
 
     /// Poll protocol timeouts using the caller's monotonic timestamp.
     pub fn poll_timeouts_at(&mut self, now: Instant) -> Result<Vec<ClientEvent>, ClientError> {
-        self.drain_tx_timestamps()?;
+        self.drain_tx_timestamps_if_due(now)?;
         self.machine.poll_timeouts_at(now)
     }
 
@@ -294,7 +294,7 @@ impl AsyncClient {
         now: Instant,
         limit: usize,
     ) -> Result<TimeoutBatch, ClientError> {
-        self.drain_tx_timestamps()?;
+        self.drain_tx_timestamps_if_due(now)?;
         self.machine.poll_timeouts_bounded_at(now, limit)
     }
 
@@ -851,6 +851,14 @@ impl AsyncClient {
             self.machine.config().socket.kernel_tx_timestamp,
             self.rx_timestamping,
         )
+    }
+
+    /// See `Client::drain_tx_timestamps_if_due` in `client.rs`.
+    fn drain_tx_timestamps_if_due(&mut self, now: Instant) -> Result<(), ClientError> {
+        match self.machine.next_probe_timeout_deadline() {
+            Some(deadline) if deadline <= now => self.drain_tx_timestamps(),
+            _ => Ok(()),
+        }
     }
 
     /// See `Client::drain_tx_timestamps` in `client.rs`: same bounded,

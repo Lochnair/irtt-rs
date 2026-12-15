@@ -393,7 +393,7 @@ impl Client {
     ///
     /// `now` is monotonic time only; wall-clock time is not used for timeout expiry.
     pub fn poll_timeouts_at(&mut self, now: Instant) -> Result<Vec<ClientEvent>, ClientError> {
-        self.drain_tx_timestamps()?;
+        self.drain_tx_timestamps_if_due(now)?;
         self.runtime.poll_timeouts_at(now)
     }
 
@@ -603,6 +603,18 @@ impl Client {
             self.runtime.config().socket.kernel_tx_timestamp,
             self.rx_timestamping,
         )
+    }
+
+    /// Drains TX timestamps before a timeout pass that will expire a probe.
+    ///
+    /// Event loops poll timeouts on every wake, usually with nothing due, and
+    /// each drain costs at least one syscall. Sends and replies drain too, so
+    /// skipping it here neither loses timestamps nor lets the queue grow.
+    fn drain_tx_timestamps_if_due(&mut self, now: Instant) -> Result<(), ClientError> {
+        match self.runtime.next_probe_timeout_deadline() {
+            Some(deadline) if deadline <= now => self.drain_tx_timestamps(),
+            _ => Ok(()),
+        }
     }
 
     /// Best-effort, bounded, nonblocking drain of the socket's

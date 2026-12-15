@@ -78,9 +78,10 @@ empty. It is a starvation guard, not a queue-capacity promise — one TX
 timestamp is generated per successful probe, and drains happen at several
 natural choke points, so a modest constant comfortably covers realistic
 backlog. `Client`/`AsyncClient` call it after a successful probe send,
-before processing an inbound reply, and before evaluating timeouts; it never
-waits for a timestamp; an absent timestamp after all of those opportunities
-simply stays absent. A genuine `SocketError` record stops the drain and is
+before processing an inbound reply, and before a timeout pass with an expired
+probe. Timeout polls with nothing due skip it, since event loops make them on
+every wake. It never waits for a timestamp; an absent timestamp after all of
+those opportunities simply stays absent. A genuine `SocketError` record stops the drain and is
 surfaced as `ClientError::Socket`. During post-send processing it is wrapped in
 `SendProbeError::AfterCommit` with the accepted send's receipt; receive/timeout
 operations retain the ordinary `ClientError` path.
