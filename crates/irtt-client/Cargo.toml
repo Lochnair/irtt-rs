@@ -1,6 +1,6 @@
 [package]
 name = "irtt-client"
-version = "0.8.1"
+version = "0.8.2"
 description = "IRTT-compatible Rust client library"
 edition.workspace = true
 license.workspace = true

@@ -40,6 +40,24 @@ release. The format is loosely based on
 
 ## irtt-client
 
+### 0.8.2
+
+#### Added
+
+- `ServerTiming::receive_wait()` returns how long a request waited on the server between its reported wall-clock arrival and the server process reading it. It needs receive and send timestamps from both server clocks, and only shows the wait when the server reports kernel arrival times, as `irtt-server` does on Linux. Single values can be distorted by a server clock step, so judge a server over many replies.
+
+#### Changed
+
+- On Linux with kernel TX timestamps active, timeout polls no longer read the socket's error queue when no probe has expired. Event loops make these polls on every wake, and each one cost at least one syscall. Sends and replies still drain the queue.
+
+#### Documentation
+
+- `ServerTiming::processing` is now described correctly: it uses the server's monotonic timestamps and falls back to the wall-clock pair when no monotonic pair was reported.
+
+#### Compatibility
+
+- No breaking API changes and no wire changes.
+
 ### 0.8.1
 
 #### Fixed
@@ -296,6 +314,22 @@ release. The format is loosely based on
 - `StatsConfig::estimated_retained_bytes(probe_count)` gives callers an API to estimate the memory a stats configuration will retain for a given probe count, ahead of actually running a session (used by `irtt-cli`'s multi-target memory-usage warning, see below).
 
 ## irtt-rs
+
+### 0.11.1
+
+#### Added
+
+- Client output column `server_receive_wait_us`: how long a packet waited at the server before the server process read it. Repeated high values mean the server is short of CPU time. It needs a server that reports kernel arrival times, such as `irtt-server` on Linux, and stays near zero with other servers.
+
+#### Changed
+
+- The client and TUI make fewer syscalls on Linux when kernel TX timestamps are active (from `irtt-client` 0.8.2).
+- The prebuilt macOS binaries are now cross-built on Linux. They target macOS 11.0 on Apple Silicon and 10.12 on Intel.
+
+#### Compatibility
+
+- CSV, TSV and JSONL output include the new column by default. It comes last, so the positions of existing columns do not change. Scripts that expect a fixed number of columns should select them with `--columns`.
+- Now depends on `irtt-client` 0.8.2. `irtt-server` 0.6.0 and `irtt-stats` 0.7.0 are unchanged, as is the MSRV of Rust 1.88.
 
 ### 0.11.0
 
