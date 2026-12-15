@@ -10,6 +10,9 @@ ci = "github"
 # The installers to generate for each app
 installers = []
 # Target platforms to build apps for (Rust target-triple syntax)
-targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
+# macOS is cross-built by local-artifacts-jobs, since dist only builds it on macOS.
+targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 # A prefix git tags must include for dist to care about them
 tag-namespace = "irtt-rs"
+# Extra jobs to run alongside dist's own platform builds
+local-artifacts-jobs = ["./build-macos"]

@@ -1,0 +1,184 @@
+# Cross-builds the macOS release archives on Linux.
+#
+# dist refuses to target macOS from any other host, so these targets are left
+# out of dist-workspace.toml and built here as a dist `local-artifacts-jobs`
+# entry. The uploaded dist-manifest is merged by dist, which puts the archives
+# in sha256.sum, dist-manifest.json, and the release notes.
+
+name: Build macOS artifacts
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: dist's plan manifest, as JSON
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: 0.17.1
+  ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+  ZIGBUILD_VERSION: v0.25.0
+  ZIGBUILD_SHA256: f9cc0d0a3d055ff276f097bf5fe0c879c674f27f1bd815fced4bdb0937264cb8
+  # Open-source stubs for libobjc and Foundation, which zig does not bundle.
+  OPEN_SDK_URL: https://github.com/tpoechtrager/osxcross-open-sdk/releases/download/232a9d8/MacOSX15.5-open-sdk-232a9d8.tar.xz
+  OPEN_SDK_SHA256: 84e37bb5932ac46122b94a9b9b74c8aa984754d896ae1c3d7b2c61902182fb04
+  OPEN_SDK_DIR: MacOSX15.5.sdk
+
+jobs:
+  build:
+    name: build-macos (${{ matrix.target }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # rustc's default deployment targets.
+          - target: aarch64-apple-darwin
+            deployment-target: "11.0"
+          - target: x86_64-apple-darwin
+            deployment-target: "10.12"
+    env:
+      TARGET: ${{ matrix.target }}
+      # Otherwise the SDK version becomes the minimum macOS version.
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment-target }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          components: llvm-tools
+          cache: false
+          # Match dist, which builds without extra rustflags.
+          rustflags: ""
+
+      - name: Install zig, cargo-zigbuild and the open SDK
+        run: |
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools/bin"
+
+          fetch() {
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+          }
+
+          fetch "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+            "$ZIG_SHA256" "$tools/zig.tar.xz"
+          tar -xJf "$tools/zig.tar.xz" -C "$tools"
+          ln -s "$tools/zig-x86_64-linux-${ZIG_VERSION}/zig" "$tools/bin/zig"
+
+          fetch "https://github.com/rust-cross/cargo-zigbuild/releases/download/${ZIGBUILD_VERSION}/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz" \
+            "$ZIGBUILD_SHA256" "$tools/zigbuild.tar.xz"
+          tar -xJf "$tools/zigbuild.tar.xz" -C "$tools/bin" --strip-components=1
+
+          fetch "$OPEN_SDK_URL" "$OPEN_SDK_SHA256" "$tools/sdk.tar.xz"
+          tar -xJf "$tools/sdk.tar.xz" -C "$tools"
+
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "SDKROOT=$tools/$OPEN_SDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo zigbuild --profile dist --locked --target "$TARGET" -p irtt-rs --bins
+
+      - name: Check binaries
+        run: |
+          objdump=$(find "$(rustc --print sysroot)" -name llvm-objdump -type f -print -quit)
+
+          for bin in irtt-client irtt-rs irtt-server irtt-tui; do
+            path="target/$TARGET/dist/$bin"
+            headers=$("$objdump" --macho --private-headers "$path")
+            dylibs=$("$objdump" --macho --dylibs-used "$path" | tail -n +2 | awk '{print $1}')
+            # Targets before 10.14 get LC_VERSION_MIN_MACOSX instead.
+            minos=$(awk '
+              /LC_BUILD_VERSION/ { k = "minos" }
+              /LC_VERSION_MIN_MACOSX/ { k = "version" }
+              k && $1 == k && !v { v = $2 }
+              END { print v }' <<<"$headers")
+            printf '%s: minos %s\n%s\n' "$bin" "$minos" "$dylibs"
+
+            if [[ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+              echo "::error::$bin has minos '$minos', expected $MACOSX_DEPLOYMENT_TARGET"
+              exit 1
+            fi
+            if grep -Ev '^(/usr/lib/|/System/Library/)' <<<"$dylibs"; then
+              echo "::error::$bin links a non-system library"
+              exit 1
+            fi
+            # arm64 macOS refuses to run unsigned binaries.
+            if [[ "$TARGET" == aarch64-* ]] && ! grep -q LC_CODE_SIGNATURE <<<"$headers"; then
+              echo "::error::$bin has no code signature"
+              exit 1
+            fi
+          done
+
+      - name: Package
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          name="irtt-rs-$TARGET"
+          archive="$name.tar.xz"
+          mkdir -p "staging/$name" out
+
+          # Same layout as dist's own archives.
+          cp "target/$TARGET/dist/"irtt-{client,rs,server,tui} "staging/$name/"
+          cp CHANGELOG.md LICENSE.txt crates/irtt-app/README.md "staging/$name/"
+          tar --owner=0 --group=0 --sort=name -C staging -cf - "$name" | xz -9 > "out/$archive"
+          (cd out && sha256sum --binary "$archive" > "$archive.sha256")
+
+          jq --arg target "$TARGET" --arg archive "$archive" \
+            --arg sha256 "$(cut -d' ' -f1 "out/$archive.sha256")" '
+            def asset($name; $kind): {name: $name, path: $name, kind: $kind};
+            def exe($name):
+              {id: "irtt-rs-\($target)-exe-\($name)"} + asset($name; "executable");
+            {
+              dist_version,
+              announcement_tag,
+              releases: [
+                .releases[] | select(.app_name == "irtt-rs")
+                | {app_name, app_version, artifacts: [$archive, "\($archive).sha256"]}
+              ],
+              artifacts: {
+                ($archive): {
+                  name: $archive,
+                  kind: "executable-zip",
+                  target_triples: [$target],
+                  assets: [
+                    asset("CHANGELOG.md"; "changelog"),
+                    asset("LICENSE.txt"; "license"),
+                    asset("README.md"; "readme"),
+                    exe("irtt-client", "irtt-rs", "irtt-server", "irtt-tui")
+                  ],
+                  checksum: "\($archive).sha256",
+                  checksums: {sha256: $sha256}
+                },
+                "\($archive).sha256": {
+                  name: "\($archive).sha256",
+                  kind: "checksum",
+                  target_triples: [$target]
+                }
+              }
+            }' <<<"$PLAN" > "out/$TARGET-dist-manifest.json"
+          cat "out/$TARGET-dist-manifest.json"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # dist collects everything named artifacts-*.
+          name: artifacts-build-macos-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
