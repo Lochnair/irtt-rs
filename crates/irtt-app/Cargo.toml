@@ -60,7 +60,7 @@ irtt-server = { workspace = true, optional = true }
 irtt-stats = { workspace = true, optional = true }
 log = { version = "0.4.35", optional = true }
 ratatui = { version = "0.30.2", optional = true }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "net", "time", "sync", "macros"], optional = true }
 tz-rs = { version = "0.7.3", optional = true }
 
 # The TUI clock's local offset off Unix, where tz-rs cannot find the system
@@ -71,7 +71,7 @@ time = { version = "0.3.55", default-features = false, features = ["std", "local
 
 [dev-dependencies]
 irtt-server.workspace = true
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt", "sync"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32.0", features = ["term", "poll", "signal", "process"] }
