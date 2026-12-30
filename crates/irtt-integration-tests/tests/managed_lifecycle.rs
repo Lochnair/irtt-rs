@@ -2,7 +2,7 @@ use irtt_client::{Authentication, HmacKey, OpenPolicy, SessionRequest};
 use std::{
     future::Future,
     net::{SocketAddr, UdpSocket},
-    pin::Pin,
+    pin::{pin, Pin},
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
     thread::{self, JoinHandle},
@@ -265,7 +265,7 @@ fn explicit_empty_waits_for_stop() {
                 }
             }
             update.await.unwrap();
-            let mut receipt = Box::pin(handle.stop());
+            let mut receipt = pin!(handle.stop());
             assert!(poll_once(receipt.as_mut()).is_pending());
             assert!(poll_once(task.as_mut()).is_pending());
             let status = handle.status();
@@ -319,7 +319,7 @@ fn first_poll_without_runtime_fails_durably() {
         vec![target("one", "127.0.0.1:9".parse().unwrap())],
     )
     .unwrap();
-    let mut task = Box::pin(task);
+    let mut task = pin!(task);
     let Poll::Ready(outcome) = poll_once(task.as_mut()) else {
         panic!("task did not fail on its first poll")
     };
@@ -337,10 +337,10 @@ fn pre_poll_stop() {
         vec![ManagedTargetConfig::new("one", "no-such-host.invalid")],
     )
     .unwrap();
-    let mut receipt = Box::pin(handle.stop());
+    let mut receipt = pin!(handle.stop());
     assert!(poll_once(receipt.as_mut()).is_pending());
     assert!(!handle.status().stop_requested);
-    let mut task = Box::pin(task);
+    let mut task = pin!(task);
     let Poll::Ready(outcome) = poll_once(task.as_mut()) else {
         panic!("pre-stopped task did not complete")
     };
@@ -499,7 +499,7 @@ fn event_loss_independence() {
     let status = handle.status();
     assert_eq!(status.lifecycle, ManagedLifecycle::Completed);
     assert!(!status.stop_requested);
-    let mut receipt = Box::pin(handle.stop());
+    let mut receipt = pin!(handle.stop());
     assert!(poll_once(receipt.as_mut()).is_ready());
     assert!(Arc::ptr_eq(&status, &handle.status()));
     assert_eq!(status.targets.len(), 1);
@@ -565,7 +565,7 @@ fn task_drop_abandonment() {
         if let Some(receipt) = &mut receipt {
             assert!(poll_once(receipt.as_mut()).is_ready());
         }
-        let mut late_stop = Box::pin(handle.stop());
+        let mut late_stop = pin!(handle.stop());
         assert!(poll_once(late_stop.as_mut()).is_ready());
         assert_eq!(handle.status().lifecycle, ManagedLifecycle::Abandoned);
         assert!(!handle.status().stop_requested);
@@ -579,7 +579,7 @@ fn terminal_subscription_is_closed() {
         vec![target("one", "127.0.0.1:9".parse().unwrap())],
     )
     .unwrap();
-    let mut task = Box::pin(task);
+    let mut task = pin!(task);
     assert!(poll_once(task.as_mut()).is_ready());
     assert!(matches!(
         handle.subscribe(),

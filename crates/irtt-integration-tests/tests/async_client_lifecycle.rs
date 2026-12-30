@@ -2,7 +2,7 @@ use irtt_client::{Authentication, HmacKey, OpenPolicy, SessionRequest};
 use std::{
     future::Future,
     net::UdpSocket,
-    pin::Pin,
+    pin::{pin, Pin},
     sync::mpsc,
     task::{Context, Poll, Waker},
     thread::{self, JoinHandle},
@@ -274,7 +274,7 @@ fn recv_before_open_fails_on_first_poll_without_socket_readiness() {
             poll_recv_once(&mut client),
             Poll::Ready(Err(ClientError::NotOpen))
         ));
-        let mut send = Box::pin(client.send_probe());
+        let mut send = pin!(client.send_probe());
         assert!(matches!(
             poll_once(send.as_mut()),
             Poll::Ready(Err(SendProbeError::NotCommitted(ClientError::NotOpen)))
@@ -381,7 +381,7 @@ fn recv_after_local_close_and_no_test_fails_on_first_poll() {
             poll_recv_once(&mut client),
             Poll::Ready(Err(ClientError::AlreadyClosed))
         ));
-        let mut send = Box::pin(client.send_probe());
+        let mut send = pin!(client.send_probe());
         assert!(matches!(
             poll_once(send.as_mut()),
             Poll::Ready(Err(SendProbeError::NotCommitted(
@@ -403,7 +403,7 @@ fn recv_after_local_close_and_no_test_fails_on_first_poll() {
             poll_recv_once(&mut client),
             Poll::Ready(Err(ClientError::AlreadyCompleted))
         ));
-        let mut send = Box::pin(client.send_probe());
+        let mut send = pin!(client.send_probe());
         assert!(matches!(
             poll_once(send.as_mut()),
             Poll::Ready(Err(SendProbeError::NotCommitted(
